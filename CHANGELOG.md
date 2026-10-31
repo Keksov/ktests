@@ -1,16 +1,13 @@
 # Changelog — ktests
 
-> Draft (launch L6.7): reviewed before the first release (L8).
-
 ktests is the test framework and runner every kbool suite uses: assertions,
 per-case test files, a threaded runner with stray-process and temp-file hygiene,
 and `tools/gate.sh`, the one-command phase gate that runs suites across bash
-runtimes in hermetic cells and prints one verdict. There is no tag or release yet;
-this file groups the whole history by phase, newest first. Start with
+runtimes in hermetic cells and prints one verdict. This file groups the whole history by phase, newest first. Start with
 [docs/README.md](docs/README.md). Commit hashes in parentheses point at the change for readers
 who want the diff.
 
-## Unreleased — first public release (draft)
+## 0.1.0 — 2026-11-01
 
 ### Windows runners: no FIFO for the group watchdog (2026-10-31, launch L5.8, L5.9)
 
