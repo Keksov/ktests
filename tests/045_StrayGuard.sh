@@ -729,6 +729,10 @@ elif [[ -x "$CMDX" && -n "$WB" ]]; then
         [[ -n "$P_BG" && -n "$P_LEAD" && -n "$P_ABAN" && -n "$P_TC" && "$tp" == 1 ]] && break
         sleep 0.1
     done
+    # the 'timeout 8' tree's first look (checked by the last case below) is
+    # taken now: the four cases in between took 22 s on Cygwin, past 8 s + 10 s
+    OUTT="$(bash "$ST" list --all --older-than 0 --match "$N" 2>&1)"
+    a1=$(( SECONDS - T_GONE ))
     OUTU="$(bash "$ST" list --all --match "$N" 2>&1)"
     kt_test_start "unfiltered list: leader alive -> live-session; leader gone but young -> young; the marker session leader itself (ppid 1, sid == pid) -> no"
     f1=""; f2=""; f3=""
@@ -767,11 +771,9 @@ elif [[ -x "$CMDX" && -n "$WB" ]]; then
     # timeout sends at 8 s, so the tree lives on): young until 8 s + 10 s have
     # passed even with --older-than 0, then yes (P3b review round 2, N2)
     kt_test_start "unfiltered: a tree rooted at 'timeout 8' is young until 8 s + 10 s have passed, then an orphan that stop ends"
-    OUTT="$(bash "$ST" list --all --older-than 0 --match "$N" 2>&1)"
     f1=""; f2=""
     kt045_row "$OUTT" "$P_TR" && f1="$REPLY"
     kt045_row "$OUTT" "$P_TC" && f2="$REPLY"
-    a1=$(( SECONDS - T_GONE ))
     f3=""
     for (( i = 0; i < 300; i++ )); do
         OUTT="$(bash "$ST" list --older-than 0 --match "$N" 2>&1)"

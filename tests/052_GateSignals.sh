@@ -36,10 +36,12 @@ unset KT_GATE_BASHES
 
 # this runtime and the other one (MSYS2 / Git for Windows), if any
 SELF_B="$BASH"
-# the /c/... spelling: the same file in both runtimes (G0)
+# the /c/... spelling: the same file in both MSYS runtimes (G0); Cygwin mounts
+# drives at /cygdrive/c, where /c/... does not exist — keep $BASH there
 if command -v cygpath >/dev/null 2>&1; then
-    SELF_B="$(cygpath -m "$BASH")"
-    [[ "$SELF_B" =~ ^([A-Za-z]):(/.*)$ ]] && SELF_B="/${BASH_REMATCH[1],,}${BASH_REMATCH[2]}"
+    v="$(cygpath -m "$BASH")"
+    [[ "$v" =~ ^([A-Za-z]):(/.*)$ ]] && v="/${BASH_REMATCH[1],,}${BASH_REMATCH[2]}"
+    [[ -x "$v" ]] && SELF_B="$v"
 fi
 OTHER=""
 for b in /c/bin/msys64/usr/bin/bash.exe /c/msys64/usr/bin/bash.exe /c/bin/Git/usr/bin/bash.exe "/c/Program Files/Git/usr/bin/bash.exe"; do
