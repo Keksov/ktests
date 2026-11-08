@@ -7,6 +7,14 @@ runtimes in hermetic cells and prints one verdict. This file groups the whole hi
 [docs/README.md](docs/README.md). Commit hashes in parentheses point at the change for readers
 who want the diff.
 
+## 0.1.1 — 2026-11-08
+
+No change to the framework, the runner or the gate.
+
+* Tests on a standalone Cygwin, for the new CI row: 052 keeps `$BASH` there
+  instead of an MSYS2-style `/c/...` path, and 045 checks its fixture right after
+  it starts, before four slower cases made it look too old (756774e).
+
 ## 0.1.0 — 2026-11-01
 
 ### Windows runners: no FIFO for the group watchdog (2026-10-31, launch L5.8, L5.9)
