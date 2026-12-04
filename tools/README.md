@@ -1,4 +1,4 @@
-# ktests/tools — the phase gate, load tools for timing tests, the stray-process guard, the suite-job library
+# ktests/tools — the phase gate, load tools for timing tests, the stray-process guards, the suite-job library
 
 ## gate.sh — the phase gate
 
@@ -313,6 +313,28 @@ group — and the threaded worker group — is empty (fork-free): a test file's
 leftover background process is named in a `[WARN]` line and stopped.
 `tests/045_StrayGuard.sh` pins all of it. The master's suite-job machinery (discovery,
 the job per suite, signals, the stray check) is `suitejob.sh` (below).
+
+## strays_win.ps1 (Windows)
+
+The supervisor's coarse view across ALL cygwin runtimes in one pass
+(Git-bash, MSYS2, Cygwin), from `Win32_Process` — for whoever started
+workers or long runs and wants to know what is still there after they ended.
+
+```powershell
+pwsh -File ktests/tools/strays_win.ps1              # marker processes older than 30 min
+pwsh -File ktests/tools/strays_win.ps1 -All         # every marker process, any age
+pwsh -File ktests/tools/strays_win.ps1 -MinAge 10   # another age limit
+pwsh -File ktests/tools/strays_win.ps1 -Stop        # Stop-Process those older than -MinAge
+```
+
+It takes the markers of `strays.sh` (and the repo root from its own place),
+looks only at images inside a cygwin runtime (the exe's directory holds
+`msys-2.0.dll` or `cygwin1.dll`) and never at itself, its ancestors or an
+agent tool shell. Its `Orphan` column (the Windows parent is gone) is
+advisory: under cygwin a Windows parent is often a short-lived exec stub.
+`-Stop` therefore goes by age alone — run it only when nothing of yours is
+running. For the exact orphan rule run `strays.sh` under each bash. Windows
+PowerShell 5.1 runs it too (`powershell -ExecutionPolicy Bypass -File …`).
 
 ## suitejob.sh
 
