@@ -123,6 +123,9 @@
 #   [ i/N] VER MODE CWD SUITE[#R] VERDICT PASSED/TOTAL [warn=W] DUR [log=...] [(why)]
 #           [FAIL] ...                      the first 5 lines of the [FAIL]
 #                                           messages (with their continuations)
+#           hang: running NAME (pid P, Ns), ...; F/N finished (cells/NNN/hang.txt)
+#           hang:   pid P Ns STATE WCHAN CMD   a TIMEOUT: the running test files
+#                                           and the top of their process trees
 #   gate VER: C cells  P PASS  F FAIL  L FLAKY  E ENV  T TIMEOUT  S STRAY  X CRASH  Y NOTRUN  tests p/t  DUR [K skipped ...]
 #   gate compare BASE: totals unchanged (VER p/t, ...) | N change(s) (...)
 #   gate VERDICT  out=OUT
@@ -153,7 +156,8 @@
 #                     character; UTF-8 passed through); never read by gate.
 #
 # Verdict of a cell (worst wins): STRAY (it left a process: found, stopped)
-# · TIMEOUT (stopped at --timeout) · NOTRUN (the suite has no test file:
+# · TIMEOUT (stopped at --timeout; what hung in cells/NNN/hang.txt, taken
+# before the stop — see _kt_gate_seg_hang) · NOTRUN (the suite has no test file:
 # summary `error no-test-files`; not a failure) · CRASH (no summary file
 # from the runner, or one that says `error REASON`: the runner itself did
 # not finish) · FAIL · ENV · FLAKY (--rerun-failed) · PASS. ENV refines CRASH
@@ -237,7 +241,9 @@
 #   hard failure; segments stop before their next cell),
 #   seg-N.{spec,log,lines,cur,why,ack,pid,wdpid,wdhb,susp,result,strays.txt}
 #   (+ seg-N.ckk with --warm), cells/NNN/{result,log.txt,summary,fails.txt,
-#   strays.txt} (+ log.1.txt, summary.1, fails.1.txt of an ENV first
+#   strays.txt} (+ hang.txt of a TIMEOUT: the test files finished / running /
+#   not started, the process tree, partial logs; + log.1.txt, summary.1,
+#   fails.1.txt of an ENV first
 #   attempt; rerun-R/ of a --rerun-failed attempt: its own sandbox, log.txt,
 #   summary, fails.txt) and the sandbox dirs. A cell's `result` is KEY=VALUE
 #   lines: idx bash_version bash_path mode cwd suite repeat verdict rc total
@@ -2340,6 +2346,239 @@ _kt_gate_seg_scan_log() {
     return 0
 }
 
+declare -ga _KT_GATE_A_HANG=()
+
+# _kt_gate_hang_clean TEXT — REPLY = TEXT without ANSI sequences and CRs, other
+# control characters as `?` (a TUI test's output in a plain-text report)
+_kt_gate_hang_clean() {
+    local line="$1" esc=$'\e' pre post
+    while [[ "$line" == *"$esc["* ]]; do
+        pre="${line%%"$esc["*}" post="${line#*"$esc["}"
+        post="${post#"${post%%[a-zA-Z]*}"}"; post="${post#?}"
+        line="$pre$post"
+    done
+    line="${line//$'\r'/}"
+    REPLY="${line//[[:cntrl:]]/?}"
+}
+
+# _kt_gate_hang_walk ROOT — append ROOT's process tree, depth first (children
+# by pid), to the caller's RP (pids) and RD (depths); reads the caller's ch
+# (PID -> " CHILD..."), marks intree; at most 300 rows in all
+_kt_gate_hang_walk() {
+    local p dd j m x
+    local -a st=( "$1" ) sd=( 0 ) kk=()
+    while (( ${#st[@]} && ${#RP[@]} < 300 )); do
+        p="${st[-1]}" dd="${sd[-1]}"
+        unset 'st[-1]' 'sd[-1]'
+        [[ -n "${intree[$p]+x}" ]] && continue
+        intree[$p]=1; RP+=( "$p" ); RD+=( "$dd" )
+        kk=( ${ch[$p]:-} )
+        # descending pid order on the stack: the smallest child comes out first
+        for (( j = 1; j < ${#kk[@]}; j++ )); do
+            x="${kk[j]}"
+            for (( m = j; m > 0 && kk[m-1] < x; m-- )); do kk[m]="${kk[m-1]}"; done
+            kk[m]="$x"
+        done
+        for x in "${kk[@]}"; do st+=( "$x" ); sd+=( $(( dd + 1 )) ); done
+    done
+}
+
+# _kt_gate_seg_hang DIR IDX WHY C — cell C timed out (WHY: the watchdog's
+# `timeout IDX` / `nostart IDX`, acknowledged) and its group is NOT stopped
+# yet: the only look at what hung — the threaded runner keeps a file's output
+# in memory until the file ends and removes its results dir on TERM, so
+# log.txt is empty then. Writes DIR/hang.txt:
+#   test files    finished (a NAME.result in the runner's results dir
+#                 tmp/kt_iso.JOB/results.*, with its counts), running (named
+#                 in a command line of the cell's tree: the xargs worker, the
+#                 file's shell), not started (or not selected by -n); single
+#                 mode and a 1-file run have no results dir (log.txt has the
+#                 output of the files that ended)
+#   process tree  the job leader's descendants, depth first: pid ppid pgid
+#                 elapsed (s) state wchan command; then the members of the
+#                 segment's session started during the cell outside it (a
+#                 test's detached leftovers). One table read (strays.sh:
+#                 /proc, fork-free, on cygwin and Linux; one ps elsewhere),
+#                 wchan from /proc/PID/wchan (Linux) or one ps (ps backend),
+#                 and one `lsof` of the tree where lsof exists (not cygwin)
+#   partial logs  the tail of log.txt; the files, newest first, under the
+#                 running files' HOME (tmp/kt_iso.JOB/NAME) and fixture dirs
+#                 (SUITE/tests/.tmp/ID.PID for a pid of the tree), and the
+#                 last lines of the 6 newest
+# _KT_GATE_A_HANG = the excerpt under the cell's progress line (the running
+# files, the top of their subtrees). Forks are fine here: the cell's time is
+# over (and its runner still holds what we read).
+_kt_gate_seg_hang() {
+    local d="$1" idx="$2" why="$3" c4="$4" suite="${KT_GATE_S_C_SUITE[$4]}" jp="$KT_SUITEJOB_PID"
+    local sdir p q c b i j k n el l ind ssid="" wd="" t0ms early nx=0 rdir=0 rel tmp="$1/.hang.$BASHPID" shown
+    local -a H=() RP=() RD=() all=() fin=() run=() nst=() L=() F=() dirs=() pa=() X=()
+    local -A ch=() intree=() rpid=() fcnt=() wch=() cand=() up=()
+    _KT_GATE_A_HANG=()
+    rel="${d#"$KT_GATE_S_OUT"/}/hang.txt"
+    sdir="$KT_GATE_S_ROOT/$suite/tests"
+    _kt_strays_init
+    _kt_strays_table
+    _kt_strays_ms "$KT_SUITEJOB_SINCE"; t0ms=$REPLY
+    early=${KT_PROC_START_EARLY_MS:-0}; (( early < 1000 )) && early=1000
+    for p in "${!_KTS_PP[@]}"; do ch[${_KTS_PP[$p]:-0}]+=" $p"; done
+    [[ -n "$jp" && -n "${_KTS_PP[$jp]+x}" ]] && _kt_gate_hang_walk "$jp"
+    nx=${#RP[@]}
+    # the segment's session, started during the cell, outside the job's tree
+    # (never this segment, its ancestors or its watchdog)
+    ssid="${_KTS_SID[$$]:-}"
+    { read -r wd < "$_KT_GATE_F_WDPID"; } 2>/dev/null
+    p=$$
+    while [[ -n "$p" && "$p" != 0 && "$p" != 1 && -z "${up[$p]+x}" ]]; do up[$p]=1; p="${_KTS_PP[$p]:-}"; done
+    if [[ -n "$ssid" ]]; then
+        for p in "${!_KTS_PP[@]}"; do
+            [[ "${_KTS_SID[$p]:-}" == "$ssid" && -z "${intree[$p]+x}" && -z "${up[$p]+x}" && "$p" != "$wd" ]] || continue
+            _kt_strays_stat "$p" || continue
+            (( ${_KTS_ST[$p]:-0} + early >= t0ms )) && cand[$p]=1
+        done
+        for p in "${!cand[@]}"; do
+            [[ -n "${cand[${_KTS_PP[$p]:-0}]+x}" ]] || _kt_gate_hang_walk "$p"
+        done
+    fi
+    # state and start of each (cygwin: its /proc stat, read only for these)
+    for p in "${RP[@]}"; do _kt_strays_stat "$p"; done
+    # wchan: what a sleeping process waits in
+    if [[ "$KT_PROC_BACKEND" == linux ]]; then
+        for p in "${RP[@]}"; do l=""; { read -r l < "/proc/$p/wchan"; } 2>/dev/null; [[ -n "$l" && "$l" != 0 ]] && wch[$p]="$l"; done
+    elif [[ "$KT_PROC_BACKEND" == ps ]] && (( ${#RP[@]} )); then
+        for p in "${RP[@]}"; do pa+=( -p "$p" ); done
+        LC_ALL=C ps -o pid= -o wchan= "${pa[@]}" > "$tmp" 2>/dev/null
+        while read -r p q; do [[ -n "$p" && -n "$q" ]] && wch[$p]="$q"; done < "$tmp"
+    fi
+    # the test files: running (named by a process of the job's tree), finished
+    # (a result file of the runner), not started
+    for (( i = 0; i < nx; i++ )); do
+        p="${RP[i]}" c="${_KTS_CMD[${RP[i]}]:-}"
+        while [[ "$c" =~ ([0-9]{3}_[A-Za-z0-9_.+-]*\.sh) ]]; do
+            b="${BASH_REMATCH[1]}"; c="${c#*"$b"}"
+            [[ -f "$sdir/$b" ]] || continue
+            [[ -n "${rpid[$b]+x}" ]] || rpid[$b]="$p"
+            break
+        done
+    done
+    for b in "$d/tmp/kt_iso.$jp/results."* "$d/tmp/kt_iso.$jp.results."*; do [[ -d "$b" ]] && rdir=1; done
+    for b in "$d/tmp/kt_iso.$jp/results."*/*.result "$d/tmp/kt_iso.$jp.results."*/*.result; do
+        [[ -f "$b" ]] || continue
+        n="${b##*/}"; n="${n%.result}"; l=""
+        { IFS= read -r l < "$b"; } 2>/dev/null
+        if [[ "$l" =~ :([0-9]+):([0-9]+):([0-9]+)$ ]]; then fcnt[$n]="${BASH_REMATCH[2]}/${BASH_REMATCH[1]}"; else fcnt[$n]="?"; fi
+    done
+    for b in "$sdir"/[0-9][0-9][0-9]_*.sh; do [[ -f "$b" ]] && all+=( "${b##*/}" ); done
+    for b in "${all[@]}"; do
+        if [[ -n "${rpid[$b]+x}" ]]; then
+            p="${rpid[$b]}" el="?"
+            (( ${_KTS_ST[$p]:-0} > 0 )) && el="$(( (_KTS_NOW_MS - _KTS_ST[$p]) / 1000 ))s"
+            run+=( "$b (pid $p, $el)" )
+        elif [[ -n "${fcnt[$b]+x}" ]]; then fin+=( "$b ${fcnt[$b]}" )
+        else nst+=( "$b" ); fi
+    done
+    printf -v l '%(%Y-%m-%dT%H:%M:%S)T' -1
+    H+=( "gate hang dump: cell $idx $suite (bash $_KT_GATE_VER, ${KT_GATE_S_C_MODE[$c4]}), the watchdog's request \"$why\", at $l, $(( (_KTS_NOW_MS - t0ms) / 1000 ))s after the cell's start" )
+    H+=( "" "== test files: ${#all[@]} in $sdir: ${#run[@]} running, ${#fin[@]} finished, ${#nst[@]} not started (or not selected)" )
+    for b in "${run[@]}"; do H+=( "running:  $b" ); done
+    for b in "${fin[@]}"; do H+=( "finished: $b" ); done
+    for b in "${nst[@]}"; do H+=( "not started: $b" ); done
+    (( rdir )) || H+=( "(no results dir tmp/kt_iso.$jp/results.*: single mode or a 1-file run - the output of the files that ended is in log.txt)" )
+    H+=( "(a running file's own output is held by the runner until the file ends: not on disk)" )
+    H+=( "" "== process tree of the cell (job leader ${jp:-none}; process table: ${KT_PROC_BACKEND:-?}${KT_STRAYS_UNKNOWN:+, $KT_STRAYS_UNKNOWN})" )
+    [[ -n "$jp" && -z "${_KTS_PP[$jp]+x}" ]] && H+=( "(the job leader $jp is not in the table)" )
+    printf -v l '%7s %7s %7s %8s %-5s %-14s %s' PID PPID PGID ELAPSED STATE WCHAN COMMAND
+    H+=( "$l" )
+    shown=0
+    for (( i = 0; i < ${#RP[@]}; i++ )); do
+        if (( i == nx )); then
+            H+=( "" "== processes of the segment's session (sid $ssid) started during the cell, outside the job's tree" )
+            shown=1
+        fi
+        p="${RP[i]}"
+        _kt_strays_stat "$p"
+        el="?"; (( ${_KTS_ST[$p]:-0} > 0 )) && el="$(( (_KTS_NOW_MS - _KTS_ST[$p]) / 1000 ))s"
+        # a command line on one line: the newlines of a `bash -c` script as spaces, runs squeezed
+        c="${_KTS_CMD[$p]:-}"; c="${c//[$'\n\t']/ }"
+        while [[ "$c" == *"  "* ]]; do c="${c//  / }"; done
+        _kt_gate_hang_clean "$c"; c="${REPLY:0:1500}"
+        printf -v ind '%*s' $(( RD[i] * 2 )) ''
+        printf -v l '%7s %7s %7s %8s %-5s %-14s %s%s' "$p" "${_KTS_PP[$p]:-?}" "${_KTS_PG[$p]:-?}" "$el" \
+            "${_KTS_STATE[$p]:--}" "${wch[$p]:--}" "$ind" "$c"
+        H+=( "$l" )
+        RD[i]="${RD[i]}|$el|$c"
+    done
+    (( ${#RP[@]} )) || H+=( "(none)" )
+    if (( ! shown )); then
+        l="none"; [[ -n "$ssid" ]] || l="unknown (no session ids)"
+        H+=( "" "== processes of the segment's session started during the cell, outside the job's tree: $l" )
+    fi
+    if [[ "$KT_PROC_BACKEND" != cygwin ]] && (( ${#RP[@]} )) && command -v lsof >/dev/null 2>&1; then
+        local IFS=,
+        LC_ALL=C lsof -n -P -w -b -p "${RP[*]}" > "$tmp" 2>&1
+        IFS=$' \t\n'
+        L=(); { mapfile -t -n 300 L < "$tmp"; } 2>/dev/null
+        H+=( "" "== lsof -n -P -w -b -p (the processes above; first 300 lines)" "${L[@]}" )
+    fi
+    L=(); { mapfile -t L < "$d/log.txt"; } 2>/dev/null
+    n=${#L[@]}
+    H+=( "" "== log.txt: $n line(s), the last 20" )
+    for (( i = n > 20 ? n - 20 : 0; i < n; i++ )); do _kt_gate_hang_clean "${L[i]}"; H+=( "${REPLY:0:300}" ); done
+    # the running files' own dirs: HOME (kt_iso.JOB/NAME) and fixture dirs
+    for b in "${!rpid[@]}"; do [[ -d "$d/tmp/kt_iso.$jp/$b" ]] && dirs+=( "$d/tmp/kt_iso.$jp/$b" ); done
+    for (( i = 0; i < nx; i++ )); do
+        for q in "$sdir/.tmp/"*".${RP[i]}" "$sdir/.tmp/"*".${RP[i]}".[0-9]*; do [[ -d "$q" ]] && dirs+=( "$q" ); done
+    done
+    H+=( "" "== files under the running files' dirs (${#dirs[@]} dir(s): HOME, fixture tmp), newest first" )
+    if (( ${#dirs[@]} )); then
+        find "${dirs[@]}" -type f -size -1024k > "$tmp" 2>/dev/null
+        F=(); { mapfile -t -n 200 F < "$tmp"; } 2>/dev/null
+        if (( ${#F[@]} )); then
+            ls -1t -- "${F[@]}" > "$tmp" 2>/dev/null
+            F=(); { mapfile -t F < "$tmp"; } 2>/dev/null
+        fi
+        for q in "${F[@]}"; do H+=( "  $q" ); done
+        for (( k = 0; k < ${#F[@]} && k < 6; k++ )); do
+            X=(); { mapfile -t X < "${F[k]}"; } 2>/dev/null
+            n=${#X[@]}
+            H+=( "--- ${F[k]}: $n line(s), the last 15" )
+            for (( i = n > 15 ? n - 15 : 0; i < n; i++ )); do _kt_gate_hang_clean "${X[i]}"; H+=( "${REPLY:0:300}" ); done
+        done
+    fi
+    rm -f -- "$tmp" 2>/dev/null
+    _kt_gate_put "$d/hang.txt" "${H[@]}"
+    # the excerpt: the running files, then the top of each one's subtree
+    if (( ${#run[@]} )); then
+        l=""
+        for b in "${run[@]}"; do l+="${l:+, }$b"; done
+        _KT_GATE_A_HANG+=( "hang: running $l; ${#fin[@]}/${#all[@]} finished ($rel)" )
+    else
+        _KT_GATE_A_HANG+=( "hang: no running test file in the tree; ${#fin[@]}/${#all[@]} finished ($rel)" )
+    fi
+    shown=0
+    for b in "${!rpid[@]}"; do
+        for (( i = 0; i < nx; i++ )); do [[ "${RP[i]}" == "${rpid[$b]}" ]] && break; done
+        (( i < nx )) || continue
+        k="${RD[i]%%|*}"
+        for (( j = i; j < nx && shown < 12; j++ )); do
+            (( j > i && ${RD[j]%%|*} <= k )) && break
+            IFS='|' read -r n el c <<< "${RD[j]}"
+            (( ${#c} > 140 )) && c="${c:0:60} ... ${c: -70}"
+            printf -v ind '%*s' $(( (n - k) * 2 )) ''
+            _KT_GATE_A_HANG+=( "hang: ${ind}pid ${RP[j]} ${el} ${_KTS_STATE[${RP[j]}]:--} ${wch[${RP[j]}]:--} $c" )
+            shown=$(( shown + 1 ))
+        done
+    done
+    if (( ! ${#run[@]} )); then
+        for (( j = 0; j < nx && j < 10; j++ )); do
+            IFS='|' read -r n el c <<< "${RD[j]}"
+            (( ${#c} > 140 )) && c="${c:0:60} ... ${c: -70}"
+            printf -v ind '%*s' $(( n * 2 )) ''
+            _KT_GATE_A_HANG+=( "hang: ${ind}pid ${RP[j]} ${el} ${_KTS_STATE[${RP[j]}]:--} ${wch[${RP[j]}]:--} $c" )
+        done
+    fi
+    return 0
+}
+
 # _kt_gate_seg_attempt C A [REL SEL] — run attempt A of cell C (0-based index
 # into the spec arrays) in OUT/REL (default cells/NNN: its sandbox dirs, log,
 # summary, fails.txt, strays.txt there; a --rerun-failed attempt has
@@ -2377,6 +2616,7 @@ _kt_gate_seg_attempt() {
     [[ -n "$sel" ]] && cmd+=( -n "$sel" )
     : > "$log"
     nrow=${#KT_SUITEJOB_STRAY_ROWS[@]}
+    _KT_GATE_A_HANG=()
     # a timeout request of the previous cell that came after its end: done
     _kt_gate_seg_why
     [[ "$REPLY" == timeout\ * || "$REPLY" == nostart\ * ]] && printf '%s\n' "$REPLY" > "$_KT_GATE_F_ACK"
@@ -2402,8 +2642,11 @@ _kt_gate_seg_attempt() {
         if (( _KT_GATE_BRK )); then jr=1; else jr=0; KT_SUITEJOB_PID=""; fi
     done
     if (( jr == 1 )); then
-        # the watchdog's (or a signal's) request broke the wait: stop the cell
+        # the watchdog's (or a signal's) request broke the wait: stop the cell —
+        # a timeout after a look at what hung (the stop takes the runner's
+        # results dir with it): cells/NNN/hang.txt
         printf '%s\n' "$why" > "$_KT_GATE_F_ACK"
+        [[ "$why" == "timeout $idx" || "$why" == "nostart $idx" ]] && _kt_gate_seg_hang "$cd" "$idx" "$why" "$c" > /dev/null 2>> "$log"
         kt_suitejob_signal 143 >> "$log" 2>&1
         brk=1
         [[ "$why" == "timeout $idx" ]] && timedout=1
@@ -2625,6 +2868,10 @@ _kt_gate_seg_emit() {
             n=${#L[@]}
             for (( i = n > 3 ? n - 3 : 0; i < n; i++ )); do out+=( "        log: ${L[i]:0:200}" ); done ;;
     esac
+    # a timeout's look at what hung (cells/NNN/hang.txt; a STRAY after a timeout too)
+    if [[ "$_KT_GATE_A_VERDICT" == TIMEOUT || "$_KT_GATE_A_VERDICT" == STRAY ]]; then
+        for l in "${_KT_GATE_A_HANG[@]}"; do out+=( "        ${l:0:200}" ); done
+    fi
     printf '%s\n' "${out[@]}" >> "$_KT_GATE_F_LINES"
 }
 

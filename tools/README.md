@@ -55,7 +55,7 @@ resets them).
 | verdict (worst wins) | meaning | exit |
 |---|---|---|
 | STRAY | the cell left a process (found after the cell or at the segment's end, stopped) | 1 |
-| TIMEOUT | stopped at `--timeout` (its group: TERM, 15 s, KILL) | 1 |
+| TIMEOUT | stopped at `--timeout` (its group: TERM, 15 s, KILL); first `cells/NNN/hang.txt` is written: the test files finished / running / not started, the cell's process tree (pid, ppid, pgid, elapsed, state, wchan, command; `lsof` where there is one) and partial logs — the threaded runner holds a file's output until the file ends, so `log.txt` is empty then. The progress line gets a `hang:` excerpt | 1 |
 | NOTRUN | the suite has no test file (summary `error no-test-files`): not a failure, a column of its own | 0 (1 if every cell is NOTRUN: `[WARN] nothing ran`) |
 | CRASH | no summary from the runner (`KT_SUMMARY_FILE`), or `error REASON` in it | 1 |
 | FAIL | the suite failed; the first 5 lines of its `[FAIL]` messages under the line | 1 |
@@ -130,7 +130,7 @@ owner is dead — the other runtime's: no fresh `OUT/hb` (< 2 min) — and it is
 explicit `--out`): `.kt_gate` (the claim marker), `progress.txt`, `FINISHED` (the machine line) or
 `INTERRUPTED` (who stopped it), `argv.txt`, **`cells.tsv`**, **`summary.json`**,
 `compare.txt`, `FAILFAST`, `cells/NNN/{result,log.txt,summary,fails.txt,
-strays.txt}` (+ `log.1.txt` etc. of an ENV first attempt, `rerun-R/` of a
+strays.txt}` (+ `hang.txt` of a TIMEOUT, `log.1.txt` etc. of an ENV first attempt, `rerun-R/` of a
 rerun; `result` = KEY=VALUE, the source of cells.tsv), `seg-N.{spec,log,
 result}` (+ `seg-N.ckk` with `--warm`).
 

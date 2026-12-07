@@ -92,6 +92,12 @@ __GATE__:VERDICT:cells:pass:fail:flaky:env:timeout:stray:passed_tests:total_test
   stopped by the gate when possible — the reason says `K could NOT be
   stopped`, or `job leader P could NOT be stopped (winpid W)`, when it was
   not: report those pids). Fix the test or the unit; never just re-run.
+* **TIMEOUT `timeout Ns, group stopped`**: read `cells/NNN/hang.txt`
+  (the `hang:` lines under the cell's line are its excerpt). It is taken
+  before the stop: the test files that finished, the ones still running,
+  the cell's process tree with each process's state and wait channel, and
+  the tails of the running files' own logs. `log.txt` is empty in threaded
+  mode, because the runner prints a file's output only when the file ends.
 * **TIMEOUT `runner did not start (no result, no child within Ns)`** is a
   runtime wedge (Git-bash: a cygwin FIFO open that never returns, launch
   L2.7-G; the runner's own group FIFO is gone on cygwin since launch L5.9),
