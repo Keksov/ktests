@@ -2498,7 +2498,7 @@ _kt_gate_seg_hang() {
         _kt_strays_stat "$p"
         el="?"; (( ${_KTS_ST[$p]:-0} > 0 )) && el="$(( (_KTS_NOW_MS - _KTS_ST[$p]) / 1000 ))s"
         # a command line on one line: the newlines of a `bash -c` script as spaces, runs squeezed
-        c="${_KTS_CMD[$p]:-}"; c="${c//[$'\n\t']/ }"
+        c="${_KTS_CMD[$p]:-}"; c="${c//[$'\n\t']/ }"; c="${c//\\012/ }"   # (BSD ps prints a newline as \012)
         while [[ "$c" == *"  "* ]]; do c="${c//  / }"; done
         _kt_gate_hang_clean "$c"; c="${REPLY:0:1500}"
         printf -v ind '%*s' $(( RD[i] * 2 )) ''
