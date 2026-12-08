@@ -267,13 +267,21 @@ kt045_cleanup
 # old 20 rounds gave up after ~2 s). B: never delivered, 4 s window -> LEFT
 # with its pid only after >= grace (3 s) + 4 s, rc 1; the target really
 # alive then, the cleanup ends it.
+# `landed` = ms from the first KILL to the first one the seam let through
+# ("-": none). A checks that a KILL was sent at/after LAG (the re-send by the
+# clock), NOT how many were dropped before it: a round costs one process
+# table, and on the ps backend with python3 sids (macOS) that is ~1 s under
+# the threaded suite — drops=2..4 in 3 s there (CI, 2026-12), ~20 on cygwin.
+# The pace is the table's cost; the mechanism guarantees only that the
+# re-sends go on until one lands or the window ends.
 printf '%s\n' 'source "$1"' \
     'eval "$(declare -f _kt_strays_signal | sed "1s/^_kt_strays_signal/_kt045_real_signal/")"' \
-    'LAG=$3 FIRST="" DROPS=0' \
+    'LAG=$3 FIRST="" DROPS=0 LANDED=-' \
     '_kt_strays_signal() {' \
     '    if [[ "$1" == KILL ]]; then' \
     '        _kt_strays_ms "$EPOCHREALTIME"; [[ -n "$FIRST" ]] || FIRST=$REPLY' \
     '        if (( REPLY - FIRST < LAG )); then DROPS=$(( DROPS + 1 )); _kt045_real_signal "" "${@:2}"; return 0; fi' \
+    '        [[ "$LANDED" == - ]] && LANDED=$(( REPLY - FIRST ))' \
     '    fi' \
     '    _kt045_real_signal "$@"' \
     '}' \
@@ -282,7 +290,7 @@ printf '%s\n' 'source "$1"' \
     '_kt_strays_ms "$EPOCHREALTIME"; t0=$REPLY' \
     'KT_STRAYS_KILL_MS=$4 kt_strays_stop --session self --match "$2"; rc=$?' \
     '_kt_strays_ms "$EPOCHREALTIME"' \
-    'echo "rc=$rc ms=$(( REPLY - t0 )) drops=$DROPS left=[${KT_STRAYS[*]}]"' > "$TMP/lag.sh"
+    'echo "rc=$rc ms=$(( REPLY - t0 )) drops=$DROPS landed=$LANDED left=[${KT_STRAYS[*]}]"' > "$TMP/lag.sh"
 kt045_lagger() {   # NAME -> REPLY = the pid of a TERM-ignoring orphan NAME
     bash -c '(trap "" TERM; exec -a "$1" bash -c "trap \"\" TERM; $KT045_LOOP") </dev/null >/dev/null 2>&1 & exit' _ "$1"
     for (( i = 0; i < 50; i++ )); do kt045_pid0 "$1"; [[ -n "$REPLY" ]] && break; sleep 0.1; done
@@ -295,7 +303,8 @@ kt045_lagger "kt_iso-$N-lagA"; P_LA="$REPLY"
 sleep 0.3
 o="$("$KT_TIMEOUT" 60 bash "$TMP/lag.sh" "$ST" "$N-lagA" 3000 6000 2>&1)"
 for (( i = 0; i < 20; i++ )); do kt045_alive "$P_LA" || break; sleep 0.1; done
-if [[ -n "$P_LA" && "$o" =~ ^rc=0\ ms=([0-9]+)\ drops=([0-9]+)\ left=\[\]$ ]] && (( BASH_REMATCH[1] >= 5900 && BASH_REMATCH[2] >= 5 )) \
+if [[ -n "$P_LA" && "$o" =~ ^rc=0\ ms=([0-9]+)\ drops=([0-9]+)\ landed=([0-9]+)\ left=\[\]$ ]] \
+      && (( BASH_REMATCH[1] >= 5900 && BASH_REMATCH[2] >= 1 && BASH_REMATCH[3] >= 3000 )) \
       && ! kt045_alive "$P_LA"; then
     kt_test_pass "$o"
 else
@@ -310,7 +319,7 @@ kt045_lagger "kt_iso-$N-lagB"; P_LB="$REPLY"
 sleep 0.3
 o="$("$KT_TIMEOUT" 60 bash "$TMP/lag.sh" "$ST" "$N-lagB" 600000 4000 2>&1)"
 aB=no; kt045_alive "$P_LB" && aB=yes
-if [[ -n "$P_LB" && "$o" =~ ^rc=1\ ms=([0-9]+)\ drops=([0-9]+)\ left=\[$P_LB\]$ ]] && (( BASH_REMATCH[1] >= 6900 && BASH_REMATCH[1] <= 20000 )) \
+if [[ -n "$P_LB" && "$o" =~ ^rc=1\ ms=([0-9]+)\ drops=([0-9]+)\ landed=-\ left=\[$P_LB\]$ ]] && (( BASH_REMATCH[1] >= 6900 && BASH_REMATCH[1] <= 20000 )) \
       && [[ "$aB" == yes ]]; then
     kt_test_pass "$o (target still alive: the seam held its KILLs)"
 else

@@ -73,29 +73,35 @@ fi   # kt_need_timeout
 kt_test_start "kt_runner_group_stop also ends a member forked just before the stop (a lost TERM: KILLed after the grace) [R1, sweep flake]"
 if ! kt_need_timeout; then kt_test_pass "SKIP: $KT_TIMEOUT_WHY"
 else
+# A red run names its rc and where it was (the TERM of the bound prints the
+# group and the step; CI once showed only "[FAIL] " for this row or the next).
 out="$("$KT_TIMEOUT" "${KT044_TFG[@]}" 120 bash -c '
 source "$1/ktest.sh"
-g=""; trap "kill -KILL -- -\$g -\$! 2>/dev/null; exit 143" TERM INT HUP   # a killed run takes its set -m groups along ($!: forked, g not yet set)
+g="" i=0 at=start; trap "echo \"TERMed at group \$i of 20 (\$at) after \${SECONDS}s\"; kill -KILL -- -\$g -\$! 2>/dev/null; exit 143" TERM INT HUP   # a killed run takes its set -m groups along ($!: forked, g not yet set)
 surv=0 list=""
 for (( i = 0; i < 20; i++ )); do
     kill -0 "$3" 2>/dev/null || break   # owner-tied: the test file is gone (a killed run)
     f="$2/rf.$i"; : > "$f"
+    at=fork
     set -m
     ( sleep 8 & echo "$!" > "$f"; wait ) < /dev/null &
     g=$!
     set +m
+    at="pid file"
     e=$(( SECONDS + 20 )); while [[ ! -s "$f" ]] && (( SECONDS < e )); do :; done
     s=$(<"$f")
+    at="group stop"
     kt_runner_group_stop "$g" 5
+    at="sleep gone?"
     for (( k = 0; k < 10; k++ )); do kill -0 "$s" 2>/dev/null || break; sleep 0.1; done
     if kill -0 "$s" 2>/dev/null; then surv=$(( surv + 1 )); list+="$s "; kill -KILL "$s" 2>/dev/null; fi
 done
-echo "survivors=$surv [$list]"
-' _ "$LIB" "$TMP" "$$" 2>&1)"
+echo "survivors=$surv [$list] ${SECONDS}s"
+' _ "$LIB" "$TMP" "$$" 2>&1)"; rc=$?
 if [[ "$out" == "survivors=0 "* ]]; then
     kt_test_pass "20 groups stopped right after a fork: $out"
 else
-    kt_test_fail "$out"
+    kt_test_fail "rc=$rc (124: the 120 s bound) [${out//$'\n'/ | }]"
 fi
 fi   # kt_need_timeout
 
@@ -107,32 +113,32 @@ if ! kt_need_timeout; then kt_test_pass "SKIP: $KT_TIMEOUT_WHY"
 else
 out="$("$KT_TIMEOUT" "${KT044_TFG[@]}" 60 bash -c '
 source "$1/ktest.sh"
-g=""; trap "kill -KILL -- -\$g -\$! 2>/dev/null; exit 143" TERM INT HUP   # a killed run takes its set -m groups along ($!: forked, g not yet set)
+g="" at=start; trap "echo \"TERMed (\$at) after \${SECONDS}s\"; kill -KILL -- -\$g -\$! 2>/dev/null; exit 143" TERM INT HUP   # a killed run takes its set -m groups along ($!: forked, g not yet set)
 set -m
 ( sleep 8 & echo "$!" > "$2/gm.s"; wait ) < /dev/null &
 g=$!
 set +m
-e=$(( SECONDS + 20 )); while [[ ! -s "$2/gm.s" ]] && (( SECONDS < e )); do :; done
+at="pid file"; e=$(( SECONDS + 20 )); while [[ ! -s "$2/gm.s" ]] && (( SECONDS < e )); do :; done
 s=$(<"$2/gm.s")
 # a member in its exec handover can be missing from /proc for a moment: poll (<= 10 s)
-for (( k = 0; k < 100; k++ )); do
+at="members poll"; for (( k = 0; k < 100; k++ )); do
     kt_runner_group_members "$g"; live=" $REPLY "
     [[ "$live" == *" $s "* ]] && break
     sleep 0.1
 done
 kt_runner_group_members "$$"; mine=" $REPLY "
-kt_runner_group_stop "$g"
+at="group stop"; kt_runner_group_stop "$g"
 kt_runner_group_members "$g"; gone="$REPLY"
 kill -KILL "$s" 2>/dev/null
 n=0; for p in $live; do n=$(( n + 1 )); done
 [[ "$live" == *" $g "* && "$live" == *" $s "* && $n == 2 && "$mine" != *" $g "* && -z "$gone" ]] && echo OK || echo "live=[$live] mine=[$mine] gone=[$gone] g=$g s=$s"
-' _ "$LIB" "$TMP" 2>&1)"
+' _ "$LIB" "$TMP" 2>&1)"; rc=$?
 if ! kt_proc_init; then
     kt_test_pass "no process table here ($KT_PROC_WHY): the stop falls back to kill -0 -- -PGID"
 elif [[ "$out" == OK ]]; then
     kt_test_pass "leader + sleep listed, not in the caller's group, empty once stopped"
 else
-    kt_test_fail "$out"
+    kt_test_fail "rc=$rc (124: the 60 s bound) [${out//$'\n'/ | }]"
 fi
 fi   # kt_need_timeout
 
@@ -309,6 +315,27 @@ for n in 001 002 003; do
         "kt_test_pass \"z$n\"" > "$TMP/tstp/${n}_z.sh"
 done
 kt044_ndone() { local f n=0; for f in "$TMP"/tstp.done.*; do [[ -e "$f" ]] && n=$(( n + 1 )); done; printf '%s' "$n"; }
+# kt044_tree PID — REPLY = "pid:state:pgid:argv0 …" of PID and its descendants
+# (a hung run's evidence: which process is still stopped, and in which group)
+declare -gA _KT044T_PP=() _KT044T_PG=() _KT044T_SID=() _KT044T_STATE=() _KT044T_RAW=() _KT044T_ST=() _KT044T_CMD=()
+kt044_tree() {
+    local p q c out="" grown=1
+    local -A seen=( [$1]=1 )
+    kt_proc_snapshot --cmd _KT044T_ || { REPLY="(no process table)"; return 0; }
+    while (( grown )); do
+        grown=0
+        for p in "${!_KT044T_PP[@]}"; do
+            [[ -z "${seen[$p]+x}" && -n "${seen[${_KT044T_PP[$p]}]+x}" ]] && { seen[$p]=1; grown=1; }
+        done
+    done
+    for p in "${!seen[@]}"; do
+        [[ -n "${_KT044T_PP[$p]+x}" ]] || continue
+        kt_proc_state "$p"; q="$REPLY"
+        c="${_KT044T_CMD[$p]%% *}"
+        out+="$p:${q:-?}:${_KT044T_PG[$p]}:${c##*/} "
+    done
+    REPLY="${out% }"
+}
 # SIGTSTP ignored when this file started (inherited: a FreeBSD ssh session
 # has TSTP/TTIN/TTOU ignored — launch L2.1): no shell below can trap it
 # (never on cygwin: there the case must run and pass as it always did)
@@ -330,19 +357,22 @@ for mode in threaded single; do
     d2="$(kt044_ndone)"
     kt_proc_state "$rp"; st="$REPLY"   # ktest_proc.sh: /proc or ps (launch L2.1)
     kill -CONT "$rp"
-    rc=0
+    rc="" hung=""
     # the run must end on its own now; never leave it stopped or running
     for (( i = 0; i < 300; i++ )); do kill -0 "$rp" 2>/dev/null || break; sleep 0.1; done
     if kill -0 "$rp" 2>/dev/null; then
+        # name it: a TERMed run's 143 alone read like a run that failed by itself
+        kt044_tree "$rp"; hung=" | still running 30 s after the CONT, TERMed: [$REPLY]"
         kill -CONT "$rp" 2>/dev/null; kill -TERM "$rp" 2>/dev/null; rc=hung
     fi
-    wait "$rp" 2>/dev/null || rc=$?
+    wait "$rp" 2>/dev/null; wrc=$?
+    [[ "$rc" == hung ]] && rc="$wrc (hung)" || rc=$wrc
     d3="$(kt044_ndone)"
     tot="$(grep -a 'Total tests:' "$TMP/tstp.out.$mode" | tr -s ' ' | tr -d '\n')"
     if [[ "$d1" == "$d2" && "$st" == T && "$rc" == 0 && "$d3" == 3 && "$tot" == *"Total tests: 3"* ]]; then
         kt_test_pass "stopped (state $st, $d1 done while stopped), resumed: rc 0, 3 done"
     else
-        kt_test_fail "done before/after the pause $d1/$d2, ktests.sh state '$st', rc=$rc, done at end $d3, [$tot]"
+        kt_test_fail "$mode: done before/after the pause $d1/$d2, ktests.sh state '$st', rc=$rc, done at end $d3, [$tot]$hung"
     fi
 done
 
