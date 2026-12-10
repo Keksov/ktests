@@ -616,8 +616,24 @@ kt_proc_adopted() {
     done
     return 1
 }
+# _kt_proc_procstat_cwd TEXT — REPLY = the NAME of the `cwd` row of TEXT, the
+# output of `procstat -h -f PID` (FreeBSD), "" without one. The rows by
+# mapfile, then one default-IFS read per row (read audit R2-T, T6): a row's
+# NAME (a path, any bytes) ending in a lone UTF-8 lead byte swallowed the next
+# row on bash 5.1/5.2; per row a kept LF is trailing IFS whitespace, trimmed.
+_kt_proc_procstat_cwd() {
+    local l rest row
+    local -a rows=()
+    REPLY=""
+    mapfile -t rows <<< "$1"
+    for row in "${rows[@]}"; do
+        read -r _ _ l _ _ _ _ _ _ rest <<< "$row"
+        [[ "$l" == cwd ]] && { REPLY="$rest"; break; }
+    done
+    return 0
+}
 kt_proc_cwd() {
-    local old="$PWD" oldold="${OLDPWD-}" l rest o
+    local old="$PWD" oldold="${OLDPWD-}"
     kt_proc_init
     REPLY=""
     case "$KT_PROC_BACKEND" in
@@ -628,12 +644,9 @@ kt_proc_cwd() {
             OLDPWD="$oldold" ;;
         ps)
             # FreeBSD: `procstat -f PID`, the row whose FD column is `cwd`
-            # (a here-string: FreeBSD bash makes `<( )` a FIFO in TMPDIR)
+            # (here-strings: FreeBSD bash makes `<( )` a FIFO in TMPDIR)
             if command -v procstat >/dev/null 2>&1; then
-                o="$(LC_ALL=C exec procstat -h -f "$1" 2>/dev/null)"
-                while read -r _ _ l _ _ _ _ _ _ rest; do
-                    [[ "$l" == cwd ]] && { REPLY="$rest"; break; }
-                done <<< "$o"
+                _kt_proc_procstat_cwd "$(LC_ALL=C exec procstat -h -f "$1" 2>/dev/null)"
             # macOS (no /proc, no procstat): `lsof -d cwd -Fn`, one call
             elif [[ ! -e /proc/$BASHPID ]] && command -v lsof >/dev/null 2>&1; then
                 _kt_proc_lsof_cwd "$(LC_ALL=C exec lsof -w -a -p "$1" -d cwd -Fn 2>/dev/null)"

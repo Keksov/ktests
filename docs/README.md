@@ -508,6 +508,19 @@ _KT_TMPDIR          # The test file's fixture directory (also: kt_fixture_tmpdir
 KT_TIMEOUT          # timeout(1) by NAME: timeout, else gtimeout (macOS brew), else "" -> guard with kt_need_timeout, SKIP: $KT_TIMEOUT_WHY (ktest.sh header)
 ```
 
+## Locale
+
+`ktest.sh` exports `LC_ALL=C.UTF-8` and `LANG=C.UTF-8` when it is sourced, so
+every test file, the runner and its workers count characters, not bytes. A
+test that needs another locale sets it for its own subshell or child process.
+Two limits:
+
+* A shell that made `LC_ALL` or `LANG` readonly before it sourced `ktest.sh`
+  keeps that value: the pin skips a readonly variable without a message.
+* Where the system has no `C.UTF-8` locale (for example glibc 2.17), bash
+  prints a warning and runs in the C locale, so tests that count characters
+  fail. ktests does not work around this.
+
 ## Troubleshooting
 
 | Problem | Solution |

@@ -39,8 +39,14 @@ declare -g _KTEST_SOURCED=1
 # file sources this one entry point, so a test file executed directly behaves
 # exactly as it does inside a sweep. A test that needs another locale sets it
 # for its own subshell / child process.
-export LC_ALL="C.UTF-8"
-export LANG="C.UTF-8"
+# A readonly LC_ALL / LANG (only a shell that made it readonly BEFORE sourcing
+# this file) is left as it is: the export would print "readonly variable" and
+# exit a `set -e` shell (read audit R2-T, T8; as kcl tpipe.sh). `${V[@]@a}`,
+# not `${V@a}`: the latter exits a `set -u` shell when V is unset. Where the
+# system has no C.UTF-8 locale (e.g. glibc 2.17) bash warns and runs in C: a
+# documented limit (docs/README.md, "Locale").
+[[ ${LC_ALL[@]@a} == *r* ]] || export LC_ALL="C.UTF-8"
+[[ ${LANG[@]@a} == *r* ]] || export LANG="C.UTF-8"
 
 # ============================================================================
 # timeout(1) by name (launch L5.4-9, owner OG11 = c; see the header)

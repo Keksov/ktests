@@ -592,7 +592,7 @@ _kt_gate_git_list() {
 # `;`, `#`, a redirection, anything with a $ or a quote)
 _kt_gate_chg_index() {
     local line f t w old="$PWD" uses
-    local -a W=()
+    local -a W=() G=()
     declare -gA _KT_GATE_U_DIR=() _KT_GATE_U_FILE=() _KT_GATE_F_UNIT=() _KT_GATE_F_USES=()
     [[ -d "$_KT_GATE_ROOT/kcl" ]] || return 0
     builtin cd -- "$_KT_GATE_ROOT" 2>/dev/null || return 0
@@ -603,7 +603,11 @@ _kt_gate_chg_index() {
             > "$_KT_GATE_CHG_TMP" 2>/dev/null
     fi
     builtin cd -- "$old" 2>/dev/null
-    while IFS= read -r line; do
+    # mapfile, not `read` (read audit R2-T, T4): on bash 5.1/5.2 a source line
+    # ending in a lone UTF-8 lead byte (a Latin-1 comment) swallowed the next
+    # grep line, and its unit or uses list was missing from the index
+    mapfile -t G < "$_KT_GATE_CHG_TMP"
+    for line in "${G[@]}"; do
         f="${line%%:*}" t="${line#*:}"
         t="${t%$'\r'}"
         if [[ "$t" =~ ^[[:space:]]*kk\.unit[[:space:]]+([A-Za-z_][A-Za-z0-9_.]*) ]]; then
@@ -613,8 +617,10 @@ _kt_gate_chg_index() {
             if [[ -z "${_KT_GATE_U_FILE["$w"]+x}" ]]; then
                 _KT_GATE_U_FILE["$w"]="$f"; f="${f#kcl/}"; _KT_GATE_U_DIR["$w"]="${f%%/*}"
             fi
-        elif [[ "$t" =~ ^[[:space:]]*kk\.uses[[:space:]]+(.*)$ ]]; then
-            read -r -a W <<< "${BASH_REMATCH[1]}"
+        elif [[ "$t" =~ ^[[:space:]]*kk\.uses[[:space:]] ]]; then
+            # the prefix only: under C.UTF-8 `(.*)$` does not match a line
+            # holding an invalid UTF-8 byte (a Latin-1 comment, read audit R2-T)
+            read -r -a W <<< "${t#*kk.uses}"
             uses=""
             for w in "${W[@]}"; do
                 [[ "$w" == --* ]] && continue
@@ -623,7 +629,7 @@ _kt_gate_chg_index() {
             done
             [[ -n "$uses" ]] && _KT_GATE_F_USES["$f"]="${_KT_GATE_F_USES["$f"]:- }${uses# } "
         fi
-    done < "$_KT_GATE_CHG_TMP"
+    done
     return 0
 }
 
@@ -2383,6 +2389,19 @@ _kt_gate_hang_walk() {
     done
 }
 
+# _kt_gate_hang_row ROW — sets the CALLER's n, el, c from a DEPTH|ELAPSED|COMMAND
+# row of _kt_gate_seg_hang, the command (the rest, '|' included) cut to 140
+# characters. Split by parameter expansion, not `IFS='|' read <<<` (read audit
+# R2-T, T5): on bash 5.1/5.2 a command line ending in a lone UTF-8 lead byte
+# kept the here-string's LF in c.
+_kt_gate_hang_row() {
+    local r
+    n=${1%%|*} r=${1#*|}
+    el=${r%%|*} c=${r#*|}
+    (( ${#c} > 140 )) && c="${c:0:60} ... ${c: -70}"
+    return 0
+}
+
 # _kt_gate_seg_hang DIR IDX WHY C — cell C timed out (WHY: the watchdog's
 # `timeout IDX` / `nostart IDX`, acknowledged) and its group is NOT stopped
 # yet: the only look at what hung — the threaded runner keeps a file's output
@@ -2561,8 +2580,7 @@ _kt_gate_seg_hang() {
         k="${RD[i]%%|*}"
         for (( j = i; j < nx && shown < 12; j++ )); do
             (( j > i && ${RD[j]%%|*} <= k )) && break
-            IFS='|' read -r n el c <<< "${RD[j]}"
-            (( ${#c} > 140 )) && c="${c:0:60} ... ${c: -70}"
+            _kt_gate_hang_row "${RD[j]}"
             printf -v ind '%*s' $(( (n - k) * 2 )) ''
             _KT_GATE_A_HANG+=( "hang: ${ind}pid ${RP[j]} ${el} ${_KTS_STATE[${RP[j]}]:--} ${wch[${RP[j]}]:--} $c" )
             shown=$(( shown + 1 ))
@@ -2570,8 +2588,7 @@ _kt_gate_seg_hang() {
     done
     if (( ! ${#run[@]} )); then
         for (( j = 0; j < nx && j < 10; j++ )); do
-            IFS='|' read -r n el c <<< "${RD[j]}"
-            (( ${#c} > 140 )) && c="${c:0:60} ... ${c: -70}"
+            _kt_gate_hang_row "${RD[j]}"
             printf -v ind '%*s' $(( n * 2 )) ''
             _KT_GATE_A_HANG+=( "hang: ${ind}pid ${RP[j]} ${el} ${_KTS_STATE[${RP[j]}]:--} ${wch[${RP[j]}]:--} $c" )
         done

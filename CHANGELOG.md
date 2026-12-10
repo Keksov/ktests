@@ -7,6 +7,31 @@ runtimes in hermetic cells and prints one verdict. This file groups the whole hi
 [docs/README.md](docs/README.md). Commit hashes in parentheses point at the change for readers
 who want the diff.
 
+## Unreleased
+
+### Reads of test output on bash 5.1 / 5.2 (2026-12-10, read audit R2-T, R3-T)
+
+* **A false PASS is gone.** In a UTF-8 locale bash 5.1 and 5.2 read a lone
+  UTF-8 lead byte (a Latin-1 `é`) and the newline after it as one character.
+  So when a test printed such a line and then died of a bash error
+  (`$(( 1 / 0 ))` at file scope), the runner did not see the error message,
+  and the file PASSed with one test less. The runner now splits a captured
+  output into lines without `read`, so that file FAILs as `source aborted`.
+  The same bug also hid a passing file's `[WARN]` line in error mode, printed
+  a `__COUNTS__` line, made `timing_check.sh` call a functional failure
+  TIMING-FAIL, dropped a unit from `gate.sh --changed`, and left a newline in
+  a hang-dump row. All of these are fixed (test 062).
+* **No hang on a 64 KiB capture.** A test file whose captured output was
+  65,536 to 65,663 bytes hung the runner on Git-bash, MSYS2 and Cygwin,
+  because there a here-string of that size never returns. The runner no longer
+  reads captures through a here-string of that size (test 062).
+* **The C.UTF-8 pin leaves a readonly `LC_ALL` / `LANG` alone.** Sourcing
+  `ktest.sh` after `readonly LC_ALL=...` used to print `readonly variable`, and
+  it ended a `set -e` shell. A system without a C.UTF-8 locale is a documented
+  limit (docs/README.md, "Locale").
+* `tests/063_ReadLocaleLint.sh` checks every `read` in ktests's own code (see
+  CONTRIBUTING.md, "Reading text").
+
 ## 0.1.1 — 2026-11-08
 
 No change to the framework, the runner or the gate.

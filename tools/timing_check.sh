@@ -385,7 +385,14 @@ tc_run() {
     TC_CHILD=""
     out="$(< "$TC_TMP/run.out")"
     local esc=$'\e'
-    while IFS= read -r line; do
+    # the lines by mapfile from the file, not `read` from "$out" (read audit
+    # R2-T, T3): on bash 5.1/5.2 a line ending in a lone UTF-8 lead byte hid
+    # the [FAIL] line after it (a FUNC-FAIL called TIMING-FAIL), and a big
+    # here-string can hang bash on cygwin runtimes
+    # (run.out holds no NUL: the runner prints captures that came through $( ))
+    local -a lines=()
+    mapfile -t lines < "$TC_TMP/run.out"
+    for line in "${lines[@]}"; do
         # strip ANSI colour sequences
         while [[ "$line" == *"$esc["* ]]; do
             local pre="${line%%"$esc["*}" post="${line#*"$esc["}"
@@ -405,7 +412,7 @@ tc_run() {
         elif [[ -n "$TC_GREP" && "$line" == "[PASS]"* && "$line" =~ $TC_GREP ]]; then
             meas+="${line#\[PASS\] }; "
         fi
-    done <<< "$out"
+    done
     # Verdict. ENV first: a run whose output carries a cygwin fork failure, or
     # whose runner could not even be started (timeout's 125/126/127), says
     # nothing about the test — under a commit limit a forked child can also get

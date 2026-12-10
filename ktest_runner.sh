@@ -119,18 +119,27 @@ kt_runner_clean_filename() {
 }
 
 # Extract the last __COUNTS__ line from captured test output without relying on external grep.
+# The lines come from word splitting on LF under set -f (ktests read audit
+# R2-T, T1): no `read`, so a line ending in a lone UTF-8 lead byte (a Latin-1
+# byte) cannot swallow the next one on bash 5.1/5.2, and no here-string (one
+# of 65537..65664 bytes hangs bash on cygwin runtimes). Blank lines vanish;
+# they never hold a counts line.
 kt_runner_find_last_counts_line() {
     local output="$1"
     local line=""
     local counts=""
+    local -a lines=()
 
     if [[ -n "$output" ]]; then
-        while IFS= read -r line || [[ -n "$line" ]]; do
+        local -; set -f
+        local IFS=$'\n'
+        lines=( $output )
+        for line in "${lines[@]}"; do
             line=${line%$'\r'}
             if [[ "$line" =~ ^__COUNTS__: ]]; then
                 counts="$line"
             fi
-        done <<< "${output%$'\n'}"   # == printf %s: no process substitution (L2.1: FreeBSD bash makes it a FIFO in TMPDIR)
+        done
     fi
 
     printf '%s' "$counts"
@@ -154,12 +163,15 @@ kt_runner_find_first_counts_in_file() {
 
 # Print output lines except internal __COUNTS__ and END markers. An END marker
 # glued to a test's last line (printed without a newline) is cut off the line.
+# Blank lines are kept: the lines come from kt_runner_output_lines (mapfile,
+# not `read`: read audit R2-T, T2).
 kt_runner_print_output_without_counts() {
     local output="$1"
     local line=""
 
     if [[ -n "$output" ]]; then
-        while IFS= read -r line || [[ -n "$line" ]]; do
+        kt_runner_output_lines "${output%$'\n'}"
+        for line in "${_kt_out_lines[@]}"; do
             line=${line%$'\r'}
             if [[ "$line" == *__KT_END_* && "$line" =~ $KT_END_MARKER_STRIP_RE ]]; then
                 line="${BASH_REMATCH[1]}"
@@ -168,8 +180,40 @@ kt_runner_print_output_without_counts() {
             if [[ ! "$line" =~ ^__COUNTS__: ]]; then
                 printf '%s\n' "$line"
             fi
-        done <<< "${output%$'\n'}"   # == printf %s: no process substitution (L2.1: FreeBSD bash makes it a FIFO in TMPDIR)
+        done
+        _kt_out_lines=()
     fi
+}
+
+# kt_runner_output_lines TEXT — _kt_out_lines = the lines of TEXT, blank ones
+# kept (mapfile -t: not hit by bash 5.1/5.2's lead-byte read bug), always fed
+# by here-strings: a here-string of 65537..65664 bytes hangs bash on Git-bash /
+# MSYS2 / Cygwin, and TEXT can be in that band only when it has 16384..65664
+# characters (1 to 4 bytes each). Outside that window: one here-string. Inside
+# it: here-strings of pieces under 16384 characters, each cut at its last LF
+# (the LF itself is dropped: the here-string adds it back). Only a piece with
+# no LF at all (one line of 16K+ characters) is fed by `< <(printf)` — one
+# fork; on FreeBSD (no /dev/fd, PORTING.md H13) that is a FIFO in TMPDIR.
+# (A pipe from `< <(printf)` makes mapfile read one byte per syscall: about
+# twice the old read loop's time at 60 KB, six times at 1 MB.)
+kt_runner_output_lines() {
+    _kt_out_lines=()
+    local r=$1 p
+    if (( ${#r} >= 16384 && ${#r} <= 65664 )); then
+        while (( ${#r} >= 16384 )); do
+            p=${r:0:16383}
+            if [[ $p != *$'\n'* ]]; then
+                _kt_out_lines=()
+                mapfile -t _kt_out_lines < <(printf '%s\n' "$1")
+                return 0
+            fi
+            p=${p%$'\n'*}
+            mapfile -t -O ${#_kt_out_lines[@]} _kt_out_lines <<< "$p"
+            r=${r:${#p}+1}
+        done
+    fi
+    mapfile -t -O ${#_kt_out_lines[@]} _kt_out_lines <<< "$r"
+    return 0
 }
 
 # Scan one file's captured output in a single pass.
@@ -194,7 +238,14 @@ kt_runner_scan_capture() {
     _kt_scan_ndiag=0; _kt_scan_diag=""
 
     [[ -n "$output" ]] || return 0
-    while IFS= read -r line || [[ -n "$line" ]]; do
+    # the lines by word splitting on LF under set -f, not `read` (read audit
+    # R2-T, T1; see kt_runner_find_last_counts_line): on bash 5.1/5.2 a line
+    # ending in a lone UTF-8 lead byte swallowed the bash diagnostic after it,
+    # and the file PASSed with a lower total. Blank lines are never scanned.
+    local -; set -f
+    local IFS=$'\n'
+    local -a lines=( $output )
+    for line in "${lines[@]}"; do
         line=${line%$'\r'}
         if [[ "$line" == __COUNTS__:* ]]; then
             _kt_scan_counts="$line"
@@ -209,7 +260,7 @@ kt_runner_scan_capture() {
                 _kt_scan_diag="${BASH_REMATCH[2]##*/}:${BASH_REMATCH[3]}: ${BASH_REMATCH[4]}"
             fi
         fi
-    done <<< "${output%$'\n'}"   # == printf %s: no process substitution (L2.1: FreeBSD bash makes it a FIFO in TMPDIR)
+    done
     return 0
 }
 
@@ -1294,11 +1345,14 @@ kt_runner_filter_output() {
         # In error mode, still show [ERROR], [FAIL], [WARN], [ASSERTION FAILED], SCRIPT ERROR, and other error messages
         # For SCRIPT ERROR blocks, show the entire block until we hit __COUNTS__ or a blank line followed by non-error output
         # A bash fatal diagnostic (KT_BASH_FATAL_DIAG_RE) is always shown; END markers never are.
-        local lines=()
+        local lines=() line=""
         local in_error_block=0
         # a trailing CR is dropped in bash (launch L2.1, H6: no `sed 's/\r$//'`
-        # — two forks, and a sed without the \r escape strips a literal r)
-        while IFS= read -r line; do
+        # — two forks, and a sed without the \r escape strips a literal r);
+        # the lines from mapfile, not `read` (read audit R2-T, T2: on bash
+        # 5.1/5.2 a line ending in a lone UTF-8 lead byte hid the next one)
+        kt_runner_output_lines "$output"
+        for line in "${_kt_out_lines[@]}"; do
             line="${line%$'\r'}"
             if [[ "$line" == *__KT_END_* && "$line" =~ $KT_END_MARKER_STRIP_RE ]]; then
                 line="${BASH_REMATCH[1]}"
@@ -1319,7 +1373,8 @@ kt_runner_filter_output() {
                     lines+=("$line")
                 fi
             fi
-        done <<< "$output"
+        done
+        _kt_out_lines=()
         if (( ${#lines[@]} > 0 )); then
             printf '%s\n' "${lines[@]}"
         fi
