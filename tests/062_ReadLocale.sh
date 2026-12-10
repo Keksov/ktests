@@ -293,17 +293,38 @@ kt_test_start "T6 FreeBSD: kt_proc_cwd of a process in a directory caf<E9> (SKIP
 if [[ "$(uname -s 2>/dev/null)" != FreeBSD ]] || ! command -v procstat >/dev/null 2>&1; then
     kt_test_pass "SKIP: FreeBSD with procstat only"
 else
-    mkdir -p "$TMP/caf$L"
+    # procstat prints its NAME column through libxo, which takes it as UTF-8:
+    # a NAME that is not valid UTF-8 (caf<E9>) is dropped whole, in every
+    # locale (`--libxo=text,warn`: "invalid UTF-8 character: e9/3"), and the
+    # cwd row ends after the PRO column (FreeBSD 15.1). So the Latin-1 cwd
+    # reads "" exactly when procstat's own cwd row has no NAME (awk: NF 9),
+    # never the root row after it. The same path spelled in UTF-8 (caf<C3 A9>)
+    # must come back byte for byte, with no LF: libxo writes NAME in the
+    # locale's charset, and kt_proc_cwd under LC_ALL=C got caf<E9> for it.
+    U=$'\xc3\xa9'
+    mkdir -p "$TMP/caf$L" "$TMP/caf$U"
     pd="$(cd -P "$TMP/caf$L" && pwd -P)"
+    pu="$(cd -P "$TMP/caf$U" && pwd -P)"
     kt062_sleeper "$TMP/caf$L"; s1=$PID
-    kt062_t6_cwd() { kt_proc_cwd "$s1"; r="$REPLY"; [[ "$r" == "${pd%"caf$L"}caf"* ]]; }
+    kt062_sleeper "$TMP/caf$U"; s2=$PID
+    # nf = the field count of procstat's cwd row for s1 ("" without one)
+    kt062_t6_cwd() {
+        nf="$(LC_ALL=C.UTF-8 exec procstat -h -f "$s1" 2>/dev/null | LC_ALL=C awk '$3 == "cwd" { print NF }')"
+        kt_proc_cwd "$s1"; r="$REPLY"
+        kt_proc_cwd "$s2"; ru="$REPLY"
+        [[ ( "$nf" == 9 || "$r" == "${pd%"caf$L"}caf"* ) && "$ru" == "$pu" ]]
+    }
     kt062_poll kt062_t6_cwd
-    kt062_unsleep "$s1"
-    # procstat may print the byte escaped: the row must be found, with no LF
-    if [[ "$r" == "${pd%"caf$L"}caf"* && "$r" != *$'\n'* ]]; then
-        kt_test_pass "cwd $(printf '%q' "$r")"
+    kt062_unsleep "$s1" "$s2"
+    if [[ "$ru" != "$pu" ]]; then
+        kt_test_fail "UTF-8 cwd $(printf '%q' "$ru") (want $(printf '%q' "$pu"))"
+    elif [[ "$nf" == 9 && -z "$r" ]]; then
+        kt_test_pass "UTF-8 cwd $(printf '%q' "$ru"); Latin-1 cwd \"\" (procstat drops a non-UTF-8 NAME: its cwd row has $nf fields)"
+    elif [[ "$nf" != 9 && "$r" == "${pd%"caf$L"}caf"* && "$r" != *$'\n'* ]]; then
+        # a procstat that prints the byte (raw or escaped): found, with no LF
+        kt_test_pass "UTF-8 cwd $(printf '%q' "$ru"); Latin-1 cwd $(printf '%q' "$r")"
     else
-        kt_test_fail "cwd $(printf '%q' "$r") (want $(printf '%q' "$pd"), or its escaped spelling)"
+        kt_test_fail "Latin-1 cwd $(printf '%q' "$r") with procstat's cwd row of ${nf:-no} fields (want \"\" for 9 fields, else $(printf '%q' "$pd") or its escaped spelling)"
     fi
 fi
 

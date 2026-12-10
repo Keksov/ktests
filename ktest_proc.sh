@@ -644,9 +644,15 @@ kt_proc_cwd() {
             OLDPWD="$oldold" ;;
         ps)
             # FreeBSD: `procstat -f PID`, the row whose FD column is `cwd`
-            # (here-strings: FreeBSD bash makes `<( )` a FIFO in TMPDIR)
+            # (here-strings: FreeBSD bash makes `<( )` a FIFO in TMPDIR).
+            # Under C.UTF-8, not C: procstat prints NAME through libxo, which
+            # takes it as UTF-8 and writes it in the locale's charset — under
+            # C a cwd caf<C3 A9> came out caf<E9>, a CJK or emoji name `?`;
+            # under C.UTF-8 the bytes are kept. A NAME that is not valid UTF-8
+            # (a Latin-1 cwd) is dropped in every locale: no NAME, REPLY ""
+            # (tests/062 T6, FreeBSD 15.1).
             if command -v procstat >/dev/null 2>&1; then
-                _kt_proc_procstat_cwd "$(LC_ALL=C exec procstat -h -f "$1" 2>/dev/null)"
+                _kt_proc_procstat_cwd "$(LC_ALL=C.UTF-8 exec procstat -h -f "$1" 2>/dev/null)"
             # macOS (no /proc, no procstat): `lsof -d cwd -Fn`, one call
             elif [[ ! -e /proc/$BASHPID ]] && command -v lsof >/dev/null 2>&1; then
                 _kt_proc_lsof_cwd "$(LC_ALL=C exec lsof -w -a -p "$1" -d cwd -Fn 2>/dev/null)"
