@@ -7,30 +7,49 @@ runtimes in hermetic cells and prints one verdict. This file groups the whole hi
 [docs/README.md](docs/README.md). Commit hashes in parentheses point at the change for readers
 who want the diff.
 
-## Unreleased
+## 0.2.0 — 2026-12-14
 
-### Reads of test output on bash 5.1 / 5.2 (2026-12-10, read audit R2-T, R3-T)
+ktests 0.2.0 fixes a false PASS on bash 5.1 and 5.2 and a hang of the runner on
+Git-bash, MSYS2 and Cygwin. When a gate cell times out, the gate now writes what
+it was running.
 
-* **A false PASS is gone.** In a UTF-8 locale bash 5.1 and 5.2 read a lone
-  UTF-8 lead byte (a Latin-1 `é`) and the newline after it as one character.
-  So when a test printed such a line and then died of a bash error
-  (`$(( 1 / 0 ))` at file scope), the runner did not see the error message,
-  and the file PASSed with one test less. The runner now splits a captured
-  output into lines without `read`, so that file FAILs as `source aborted`.
-  The same bug also hid a passing file's `[WARN]` line in error mode, printed
-  a `__COUNTS__` line, made `timing_check.sh` call a functional failure
-  TIMING-FAIL, dropped a unit from `gate.sh --changed`, and left a newline in
-  a hang-dump row. All of these are fixed (test 062).
-* **No hang on a 64 KiB capture.** A test file whose captured output was
-  65,536 to 65,663 bytes hung the runner on Git-bash, MSYS2 and Cygwin,
-  because there a here-string of that size never returns. The runner no longer
-  reads captures through a here-string of that size (test 062).
-* **The C.UTF-8 pin leaves a readonly `LC_ALL` / `LANG` alone.** Sourcing
-  `ktest.sh` after `readonly LC_ALL=...` used to print `readonly variable`, and
-  it ended a `set -e` shell. A system without a C.UTF-8 locale is a documented
-  limit (docs/README.md, "Locale").
-* `tests/063_ReadLocaleLint.sh` checks every `read` in ktests's own code (see
-  CONTRIBUTING.md, "Reading text").
+### Changes you may notice
+
+* **A test file that passed by mistake now fails.** On bash 5.1 and 5.2 in a
+  UTF-8 locale, a file that printed a line ending in a Latin-1 byte and then
+  died of a bash error (`$(( 1 / 0 ))` at file scope) passed with one test less.
+  It now fails as `source aborted`.
+* **Sourcing `ktest.sh` under a readonly `LC_ALL` or `LANG`** no longer prints
+  `readonly variable` and no longer ends a `set -e` shell. The C.UTF-8 pin leaves
+  such a variable alone.
+
+### Reads of test output on bash 5.1 and 5.2 (2026-12-10 .. 2026-12-11)
+
+* In a UTF-8 locale bash 5.1 and 5.2 read a lone UTF-8 lead byte (a Latin-1 `é`)
+  and the newline after it as one character. The runner now splits captured
+  output into lines without `read`. Besides the false PASS above, this fixes a
+  hidden `[WARN]` line in error mode, a stray `__COUNTS__` line, a functional
+  failure that `timing_check.sh` reported as TIMING-FAIL, a unit dropped from
+  `gate.sh --changed`, and a newline in a hang-dump row (test 062).
+* **No hang on a 64 KiB capture.** A test file whose captured output was 65,536
+  to 65,663 bytes hung the runner on Git-bash, MSYS2 and Cygwin, where a
+  here-string of that size never returns (test 062).
+* On FreeBSD, `kt_proc_cwd` (the working folder of a process, used by the stray
+  checks) keeps a UTF-8 folder name intact (9fac137).
+* Contributors: test 063 checks every `read` in ktests's own code (see
+  CONTRIBUTING.md, "Reading text") (0a95783).
+
+### What a timed-out gate cell was running (2026-12-07)
+
+* `tools/gate.sh` writes `cells/NNN/hang.txt` before it stops a cell that timed
+  out: the test files that finished, the ones still running and the ones not
+  started, the process tree, and the tail of the logs. Before, such a cell left
+  an empty log. The progress line shows a short excerpt (d457993, 03c239c).
+
+### Stray processes on Windows (2026-12-04)
+
+* `tools/strays_win.ps1` lists the stray processes of a test run across Git-bash,
+  MSYS2 and Cygwin in one pass, and can stop them by age (3bbd6ff).
 
 ## 0.1.1 — 2026-11-08
 
