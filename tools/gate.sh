@@ -53,7 +53,9 @@
 #                   touched or affected U is AFFECTED (transitively), and the
 #                   suite of every affected unit and every suite with another
 #                   script using one (a test file, a bench.sh its tests run:
-#                   any kcl/DIR/**.sh that is no unit file) is selected; other
+#                   any kcl/DIR/**.sh that is no unit file) is selected; a
+#                   suite below a unit's folder (kcl/DIR/SUB/tests) goes with
+#                   kcl/DIR, a change inside SUB/tests selects SUB alone; other
 #                   paths select nothing. Named SUITEs are added (union). The
 #                   selection and each suite's reason are printed before the
 #                   first cell (and go to summary.json). Nothing changed — or
@@ -650,6 +652,13 @@ _kt_gate_was_unit() {
 }
 
 _kt_gate_chg_pick() {
+    local id
+    # the suites below a unit's folder (kcl/DIR/SUB) test the same unit
+    if [[ "$1" == kcl/* ]]; then
+        for id in "${_KT_GATE_ALL_IDS[@]}"; do
+            [[ "$id" == "$1/"* && -z "${_KT_GATE_CHG_WHY["$id"]+x}" ]] && _KT_GATE_CHG_WHY["$id"]="$2"
+        done
+    fi
     [[ -n "${_KT_GATE_IS_ID["$1"]+x}" ]] || return 1
     [[ -n "${_KT_GATE_CHG_WHY["$1"]+x}" ]] || _KT_GATE_CHG_WHY["$1"]="$2"
     return 0
@@ -665,7 +674,9 @@ _kt_gate_chg_pick() {
 #   015_DocExamples runs the doctest blocks)  -> that suite
 #   kcl/tests/...                              -> kcl
 #   kcl/DIR/...                                -> kcl/DIR (when it is a suite;
-#                                                 *.md too: doc tests)
+#                                                 *.md too: doc tests) and
+#                                                 every suite below it
+#   kcl/DIR/SUB/tests/... (SUB is a suite)     -> kcl/DIR/SUB alone
 #   a unit file (kcl/DIR/X.sh with kk.unit; a deleted kcl/DIR/X.sh whose
 #   HEAD version has a kk.unit line too)       -> kcl as well; a deleted
 #   top-level script without one ("deleted script") selects its suite only
@@ -747,6 +758,11 @@ kt_gate_changed() {
         fi
         if [[ "$p" =~ ^kcl/([^/]+)/(.+)$ ]]; then
             d="${BASH_REMATCH[1]}" f="${BASH_REMATCH[2]}"
+            # a file of a suite below the unit's folder: that suite alone
+            if [[ "$f" == */tests/* && -n "${_KT_GATE_IS_ID["kcl/$d/${f%%/tests/*}"]+x}" ]]; then
+                _kt_gate_chg_pick "kcl/$d/${f%%/tests/*}" "changed: $p"
+                continue
+            fi
             _kt_gate_chg_pick "kcl/$d" "changed: $p" || none+=( "$p" )
             # a deleted top-level script of DIR: a unit file only when its HEAD
             # version says kk.unit (G4 review R9) — else it selects its suite only
@@ -810,6 +826,7 @@ kt_gate_changed() {
         for v in ${_KT_GATE_F_USES["$f"]}; do
             if [[ -n "${aff["$v"]+x}" ]]; then
                 if [[ "$f" == "kcl/$d/tests/"* ]]; then _kt_gate_chg_pick "kcl/$d" "test uses $v ($f)"
+                elif [[ "$f" == */tests/* && -n "${_KT_GATE_IS_ID["${f%%/tests/*}"]+x}" ]]; then _kt_gate_chg_pick "${f%%/tests/*}" "test uses $v ($f)"
                 else _kt_gate_chg_pick "kcl/$d" "${f##*/} uses $v ($f)"; fi
                 break
             fi

@@ -7,6 +7,12 @@ runtimes in hermetic cells and prints one verdict. This file groups the whole hi
 [docs/README.md](docs/README.md). Commit hashes in parentheses point at the change for readers
 who want the diff.
 
+## Unreleased
+
+* `tools/gate.sh --changed` knows suites below a unit's folder
+  (`kcl/DIR/SUB/tests`, first `kcl/fv.fm/fileops`): they are selected together
+  with `kcl/DIR`, and a change of their own files selects them alone.
+
 ## 0.2.0 — 2026-12-14
 
 ktests 0.2.0 fixes a false PASS on bash 5.1 and 5.2 and a hang of the runner on

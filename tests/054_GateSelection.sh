@@ -267,6 +267,26 @@ else
         kt_test_fail "[$s1]"
     fi
 fi
+kt_test_start "a suite below a unit's folder (kcl/ua/sub): it goes with the unit, its own files select it alone, its helper's kk.uses too"
+if (( ! HAVEGIT )); then
+    kt_test_pass "N/A: no git on PATH (gate --changed needs git)"
+else
+    mkdir -p "$R/kcl/ua/sub/tests" && cp "$R/kcl/ua/tests/"*.sh "$R/kcl/ua/sub/tests/"
+    printf 'kk.uses ud || exit 1\n' > "$R/kcl/ua/sub/tests/sub_helper.sh"
+    kt054_g -C "$R/kcl" add -A; kt054_g -C "$R/kcl" commit -qm sub
+    kt054_g -C "$R" add kcl; kt054_g -C "$R" commit -qm sub
+    printf '#\n' >> "$R/kcl/ua/sub/tests/001_a.sh"; s1="$(kt054_sel)"; kt054_g -C "$R/kcl" checkout -q -- ua/sub/tests/001_a.sh
+    printf '#\n' >> "$R/kcl/ua/tests/001_a.sh"; s2="$(kt054_sel)"; kt054_g -C "$R/kcl" checkout -q -- ua/tests/001_a.sh
+    printf '#\n' >> "$R/kcl/ua/ua.sh"; s3="$(kt054_sel)"; kt054_g -C "$R/kcl" checkout -q -- ua/ua.sh
+    printf '#\n' >> "$R/kcl/ud/ud.sh"; s4="$(kt054_sel)"; kt054_g -C "$R/kcl" checkout -q -- ud/ud.sh
+    if [[ "${s1%%|*}" == "kcl/ua/sub " && "${s2%%|*}" == "kcl/ua kcl/ua/sub " && "${s3%%|*}" == "kcl kcl/ua kcl/ua/sub kcl/ub kcl/uc kcl/ud " \
+          && "$s3" == *"kcl/ua/sub  <- changed: kcl/ua/ua.sh"* && "${s4%%|*}" == "kcl kcl/ua/sub kcl/ud kcl/ue kcl/ug " \
+          && "$s4" == *"kcl/ua/sub  <- test uses ud (kcl/ua/sub/tests/sub_helper.sh)"* ]]; then
+        kt_test_pass "[${s1%%|*}] [${s2%%|*}] [${s3%%|*}] [${s4%%|*}]"
+    else
+        kt_test_fail "[$s1] [$s2] [$s3] [$s4]"
+    fi
+fi
 kt_test_start "--changed on a dir that is not the top of a git work tree: usage error rc 2"
 if (( ! HAVEGIT )); then
     kt_test_pass "N/A: no git on PATH (gate --changed needs git)"
