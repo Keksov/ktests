@@ -30,5 +30,5 @@ the pull request here, against `main`.
   ALLOW / EALLOW list with the reason. Only a read of a kernel `/proc` file
   (stat, ppid, uptime and the like, never user data such as cmdline or cwd)
   passes on its own; a timed nap needs an ALLOW entry too.
-* CI: `.github/workflows/ci.yml` runs kbool's 13 rows with your PR in place of
+* CI: `.github/workflows/ci.yml` runs kbool's 15 rows with your PR in place of
   ktests; the checks are named `kbool / linux (debian 13)` and so on.

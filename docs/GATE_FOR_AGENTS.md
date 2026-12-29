@@ -51,6 +51,27 @@ kb-debian, one VM at a time). For a unit-only phase, the CI row
 are listed in [`../../docs/dev/launch/L4_cost.md`](https://github.com/Keksov/kbool/blob/main/docs/dev/launch/L4_cost.md) §1, and each repo's
 `*_Bash51Hazards.sh` test rejects them.
 
+### The gate on GitHub CI
+
+Three levels (owner, 2026-12-29); the branch must hold the commits under test, its submodule
+pointers included, all pushed:
+
+| when | rows | suites |
+|---|---|---|
+| a fix, between two commits | `-f rows=quick` (debian-13, alpine-51, macos bsd, git-bash, msys2) | the changed ones, `-f suites="kcl/tpath kcl/tjob"` |
+| the end of a stage | all: no `rows` | the stage's set and `kcl`; with a changed shared unit, the suites of everything that uses it |
+| before a push to `main` | all | all: no `suites` |
+
+```bash
+gh workflow run ci.yml -R Keksov/kbool --ref BRANCH -f rows=quick -f suites="kcl/tpath"
+```
+
+`rows` also takes a platform (`windows`) or row names (`linux-fedora-44`), see
+[`.github/ci/rows.sh`](https://github.com/Keksov/kbool/blob/main/.github/ci/rows.sh); an unknown
+name is a red run that lists them. With `rows` or `suites` the run is marked PARTIAL and never
+closes a phase. A new run on a branch cancels the one before it on that branch: use a branch
+of your own.
+
 ## Run it
 
 * **`run_in_background: true`**, one call, nothing around it. Each cell is
