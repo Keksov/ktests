@@ -71,6 +71,11 @@ machine line's first field) is PASS, FAIL, ENV, FLAKY or INTERRUPTED.
 NOTRUN, SKIPPED, INTERRUPTED and UNSTARTED cells are in no field of the
 machine line, so pass + fail + … can be less than cells.
 
+`hung start: NAME (started again)` in a cell's line and `reason` is no verdict: the
+shell of that test file hung before its first command, and the runner ended it and
+started the file once more. `(twice, never ran)`: the second start hung too, and the
+file is one of the cell's failed files. See [the start guard](../docs/dev/START_GUARD.md).
+
 Exit 0 = every cell PASS (NOTRUN allowed; also `--changed` with nothing to
 run), 1 = a hard failure (FAIL/TIMEOUT/STRAY/CRASH, also with `--fail-fast`)
 or every cell NOTRUN (`[WARN] nothing ran`), 2 = usage (before anything runs,
@@ -236,7 +241,7 @@ pid `KT_STRAYS_PPID/_AGE/_FLAG/_CMD/_START`), `kt_strays_stop`,
 `kt_strays_print`, `kt_strays_group_settle PGID LABEL`.
 
 * **Marker rule** — a command line containing `ktests.sh`, `ktest_runner`,
-  `run_test "` (the threaded runner's workers), `forkstorm-worker:`,
+  `forkstorm-worker:`,
   `kt_iso`, `__KT_END_` (the test file's wrapper), the repo root path as a
   whole component (followed by `/`, `\`, a space or the end; any spelling,
   no case), or an argument `tests.sh` / `…/tests.sh` run from inside the

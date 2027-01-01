@@ -225,7 +225,7 @@ mkdir -p "$TMP/gone"
 for n in a b; do
     printf '%s\n' "kt_test_init \"Gone$n\" \"\$(dirname \"\$0\")\"" \
         'kt_test_start "x"; kt_test_pass "x"' \
-        'rm -rf -- "$results_dir"' > "$TMP/gone/$n.sh"
+        'rm -rf -- "$TMPDIR"/kt_iso.*.results.*' > "$TMP/gone/$n.sh"
 done
 kt_test_start "the results dir removed during a threaded run: each file counts 1:0:1 and is FAILED by name [R6]"
 out="$(cd "$TMP" && TMPDIR="$TMP" bash -c '

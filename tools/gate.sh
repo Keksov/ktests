@@ -175,7 +175,10 @@
 # An ENV cell is re-run ONCE in a fresh sandbox, the second run decides, both
 # attempts are kept. INTERRUPTED: the cell was stopped by a stop of the gate;
 # SKIPPED: not run (--fail-fast) — neither is a verdict of the suite.
-# `warn=N` (the log's [WARN] lines) is a column, not a verdict.
+# `warn=N` (the log's [WARN] lines) is a column, not a verdict. So is `hung
+# start: NAME (started again)` in the reason: the shell of a test file hung
+# before its first command and the runner's start guard made the start again;
+# `(twice, never ran)`: that file is a failed one (docs/dev/START_GUARD.md).
 # Gate VERDICT: PASS, FAIL, ENV, FLAKY or INTERRUPTED.
 # Exit status: 0 every cell PASS (or NOTRUN, at least one PASS; also
 # --changed with nothing to run) · 1 any FAIL/TIMEOUT/STRAY/CRASH (also with
@@ -2426,8 +2429,8 @@ _kt_gate_hang_row() {
 # log.txt is empty then. Writes DIR/hang.txt:
 #   test files    finished (a NAME.result in the runner's results dir
 #                 tmp/kt_iso.JOB/results.*, with its counts), running (named
-#                 in a command line of the cell's tree: the xargs worker, the
-#                 file's shell), not started (or not selected by -n); single
+#                 in a command line of the cell's tree: the file's shell),
+#                 not started (or not selected by -n); single
 #                 mode and a 1-file run have no results dir (log.txt has the
 #                 output of the files that ended)
 #   process tree  the job leader's descendants, depth first: pid ppid pgid
@@ -2711,6 +2714,8 @@ _kt_gate_seg_attempt() {
                 "error "*) [[ -z "$src" ]] && src="${l#error }" ;;
                 "file "*) _KT_GATE_FFILES["${l#file }"]=1 ;;
                 "env "*) nenv=$(( nenv + 1 )); [[ -z "$envf" ]] && envf="${l#env }"; envnames["${l#env }"]=1 ;;
+                "hung 1 "*) _KT_GATE_HUNG+="${_KT_GATE_HUNG:+, }${l#hung 1 } (started again)" ;;
+                "hung "*) l="${l#hung }"; _KT_GATE_HUNG+="${_KT_GATE_HUNG:+, }${l#* } (twice, never ran)" ;;
             esac
         done
     else
@@ -2930,7 +2935,7 @@ _kt_gate_seg_cell() {
     local c=$1 idx="${KT_GATE_S_C_IDX[$1]}" cd a=1 att=1 rc
     printf -v cd '%s/cells/%03d' "$KT_GATE_S_OUT" "$idx"
     mkdir -p -- "$cd"
-    _KT_GATE_ATT1="" _KT_GATE_RR=0 _KT_GATE_RR_PASS=0 _KT_GATE_FLAKY=""
+    _KT_GATE_ATT1="" _KT_GATE_RR=0 _KT_GATE_RR_PASS=0 _KT_GATE_FLAKY="" _KT_GATE_HUNG=""
     _kt_gate_seg_attempt "$c" 1; rc=$?
     _KT_GATE_C_MS=$_KT_GATE_A_MS
     if (( rc == 0 )) && [[ "$_KT_GATE_A_VERDICT" == ENV ]] && ! _kt_gate_seg_stopping; then
@@ -2945,6 +2950,9 @@ _kt_gate_seg_cell() {
     if (( rc == 0 && KT_GATE_S_RERUN > 0 )) && [[ "$_KT_GATE_A_VERDICT" == FAIL ]]; then
         _kt_gate_seg_rerun "$c"; rc=$?
     fi
+    # test files whose shell hung at its start, over all attempts of the cell
+    # (the runner's start guard; no verdict of its own)
+    [[ -n "$_KT_GATE_HUNG" ]] && _KT_GATE_A_REASON+="${_KT_GATE_A_REASON:+; }hung start: $_KT_GATE_HUNG"
     _kt_gate_seg_result "$c" "$att" "$_KT_GATE_ATT1"
     _kt_gate_seg_emit "$c"
     _kt_gate_seg_failfast "$idx" "$_KT_GATE_A_VERDICT" "$c"
@@ -3110,10 +3118,11 @@ _kt_gate_spec_native() {
 # ===========================================================================
 
 # _kt_gate_wd_started SID LOG — rc 0 when the running cell shows that its
-# runner started (launch L2.7-G): LOG has output, or a test file's shell
-# (`__KT_END_` in its command line: the per-file wrapper) or a threaded worker
-# (`run_test "`) lives in session SID (any session when SID or the session
-# column is unknown); rc 0 too without a process table (the rule is off
+# runner started (launch L2.7-G): LOG has output, or the runner has started a
+# test file's shell (a slot of its start guard, in the cell's tmp beside LOG),
+# or such a shell (`__KT_END_` in its command line: the per-file wrapper) lives
+# in session SID (any session when SID or the session column is unknown); rc 0
+# too without a process table (the rule is off
 # then). Fork-free on cygwin (only that session's command lines are read: a
 # wedged process answers slowly) and Linux; the ps backend: one ps.
 declare -gA _KT_GATE_WDP_PP=() _KT_GATE_WDP_PG=() _KT_GATE_WDP_SID=() _KT_GATE_WDP_STATE=() \
@@ -3122,6 +3131,9 @@ _kt_gate_wd_started() {
     local sid="$1" f p c
     local -a v
     [[ -n "$2" && -s "$2" ]] && return 0
+    if [[ "$2" == */* ]]; then
+        for f in "${2%/*}"/tmp/kt_iso.*/.kt_start/slot.*; do [[ -e "$f" ]] && return 0; done
+    fi
     kt_proc_init || return 0
     [[ "$sid" =~ ^[0-9]+$ ]] || sid=""
     if [[ "$KT_PROC_BACKEND" == cygwin ]]; then
@@ -3132,7 +3144,7 @@ _kt_gate_wd_started() {
             fi
             v=(); { mapfile -d '' -t v < "${f%/sid}/cmdline"; } 2>/dev/null
             c="${v[*]}"
-            [[ "$c" == *__KT_END_* || "$c" == *'run_test "'* ]] && return 0
+            [[ "$c" == *__KT_END_* ]] && return 0
         done
         return 1
     fi
@@ -3141,7 +3153,7 @@ _kt_gate_wd_started() {
     for p in "${!_KT_GATE_WDP_CMD[@]}"; do
         [[ -n "$sid" && "${_KT_GATE_WDP_SID[$p]}" != "$sid" ]] && continue
         c="${_KT_GATE_WDP_CMD[$p]}"
-        [[ "$c" == *__KT_END_* || "$c" == *'run_test "'* ]] && return 0
+        [[ "$c" == *__KT_END_* ]] && return 0
     done
     return 1
 }

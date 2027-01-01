@@ -97,6 +97,7 @@ declare -A ALLOW=(
     ['ktest_proc.sh _kt_proc_procstat_cwd']="one procstat row per read (mapfile split the rows, T6): nothing to run on into; the default IFS trims a kept LF from NAME and the rc is not used"
     ['ktest_proc.sh _kt_proc_ps_try']="line 1 of LC_ALL=C ps -o KW= -p PID, default IFS (a kept LF is trimmed); only w[0], the pid, is used"
     ['ktest_proc.sh kt_proc_snapshot']="the ps backend's rows end in the args column, which ps under LC_ALL=C prints escaped (PLAN DK3 (a): kept as is, probed by tests/062 T7 on macOS/FreeBSD, a probe failure means fix it); the python3 os.getsid rows are PID SID digits"
+    ['ktest_runner.sh _kt_sg_nap']="$NAP"
     ['ktest_runner.sh kt_runner_execute_tests']="$TEST_PATHS"
     ['ktest_runner.sh kt_runner_find_first_counts_in_file']="the threaded result file: line 1 is always the ASCII counts line, and the loop returns there"
     ['ktest_runner.sh kt_runner_group_end']="$NAP"

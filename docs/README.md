@@ -236,12 +236,8 @@ changed. A test file SOURCED into another shell (`source tests/X.sh`) installs
 the same EXIT trap in that shell: when that shell exits, the fixture teardown
 runs and its exit status becomes 1 if a test failed.
 
-The two runner modes give a test file slightly different environments: the
-threaded mode's workers get the runner helpers by `export -f`, so every test
-file and every child it starts sees them as `BASH_FUNC_*` environment
-variables (`run_test`, `kt_runner_*`, `kt_fixture_stale_dir`,
-`kt_fixture_owner_mark`, …); the single mode exports none. A test must not
-depend on either.
+The threaded mode's workers are forks of the runner that take the files in
+order. None of the runner's helpers is exported to a test file, in either mode.
 
 ## Phase gate
 
@@ -311,7 +307,7 @@ by itself). The run is a background job in its own process group that
 `ktests.sh` waits on, and the threaded runner's workers are one more such
 group, so a signal to the runner's pid ALONE stops it at once (a trap would
 wait for a foreground child) and the trap stops the group: the current test
-file, xargs, the workers and their test files. The threaded runner restores
+file, the workers and their test files. The threaded runner restores
 the caller's traps when it returns. A group ignores SIGTTOU/SIGTTIN (a
 background group writing to a `stty tostop` terminal would stop). Stopping a
 group (`kt_runner_group_stop`, `kt_runner_group_end`): take a `/proc` snapshot
@@ -361,6 +357,14 @@ marker, no counts line, AND printed nothing or a cygwin fork failure (the
 signatures in `ktest_env_signatures.sh`, shared with `tools/timing_check.sh`):
 that is a worker that died before it could start under load. Anything else is
 judged at once.
+
+A file whose shell hangs before its first command (a fault of the Git-bash
+runtime, a few starts in ten thousand) is ended after 60 seconds and started
+once more, with a `[WARN]` line; when that start hangs too the file is FAILED
+(`not run: its shell hung before its first command, twice`). A file that has begun
+is never stopped or repeated by this guard, however long it takes.
+`KT_START_LIMIT=SECONDS` changes the limit, 0 turns the guard off. How it works:
+[dev/START_GUARD.md](dev/START_GUARD.md).
 
 Never call `exit` in a test file, do not put tests after a `return` — both end
 the file early and are reported as aborts — and never `trap … EXIT` (the runner

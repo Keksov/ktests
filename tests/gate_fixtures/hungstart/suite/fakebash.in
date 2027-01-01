@@ -1,0 +1,13 @@
+# the file's shell as tests.sh hands it out: the first N starts of 002 spin
+# before they have run anything (N: the file `hang` beside this one)
+d="${BASH_SOURCE[0]%/*}"
+if [[ "${3##*/}" == 002_late.sh ]]; then
+    n=1
+    while ! mkdir "$d/start.$n" 2>/dev/null; do n=$(( n + 1 )); done
+    read -r h < "$d/hang"
+    if (( n <= h )); then
+        trap '' TERM INT HUP
+        while :; do :; done
+    fi
+fi
+exec "$GFX_BASH" "$@"

@@ -603,7 +603,7 @@ kt_runner_iso_begin() {
         rm -rf -- "$d"
     done
     export KT_ISO_ROOT="$tmp/kt_iso.$$"
-    dirs=("$KT_ISO_ROOT")
+    dirs=("$KT_ISO_ROOT" "$KT_ISO_ROOT/.kt_start")
     for f in "$@"; do dirs+=("$KT_ISO_ROOT/${f##*/}"); done
     mkdir -p -- "${dirs[@]}" 2>/dev/null || :
     printf '%s\n' "$own" > "$KT_ISO_ROOT/.kt_owner" 2>/dev/null || :
@@ -628,7 +628,7 @@ kt_runner_iso_owner() {
 }
 
 # kt_runner_group_stop PID [GRACE] — stop the process group PID leads (a
-# background job started under `set -m`: the subshell, xargs, the workers,
+# background job started under `set -m`: the subshell, the workers,
 # their test files) with kt_runner_group_end, then reap PID (review R1) — but
 # only once it is gone: a leader that ignores even KILL (cygwin: blocked in a
 # FIFO open) would hang `wait`, and the trap that called this, for ever
@@ -1166,12 +1166,129 @@ kt_runner_nap_sweep() {
     return 0
 }
 
+# ============================================================================
+# The start guard (docs/dev/START_GUARD.md)
+# ============================================================================
+# On Git-bash a fresh bash can hang before its first command. Every start of a
+# file's shell is registered in _KT_SG_DIR: `slot.N` of worker N holds "PID
+# WORKERPID MARK", written by the process that becomes the file's shell, just
+# before its exec. The shell's first command creates MARK; one guard process per
+# run creates it instead when the shell did not within KT_START_LIMIT seconds,
+# and only then ends PID. Created once (O_EXCL): a file that has begun cannot
+# be stopped, and a shell that the guard gave up cannot begin. MARK.stopped
+# beside it tells the worker that it was the guard. Both are empty files: a full
+# disk does not change what they say.
+#   KT_START_LIMIT  seconds, default 60; 0: no guard
+# _KT_SG_DIR: "" = no guard (the runner functions called without a run folder
+# of this process). _KT_SG_SLOT: this worker's number.
+declare -g _KT_SG_DIR="" _KT_SG_SLOT=0 _KT_SG_SEQ=0 _KT_SG_PID="" _KT_SG_LIMIT=60
+# The files whose shell hung, as `1 NAME` (started again, then it ran) or
+# `2 NAME` (twice: FAILED, never run); ktests.sh writes them to KT_SUMMARY_FILE
+declare -ga HUNG_TEST_FILES=()
+
+# kt_runner_start_guard_begin — start the guard of this run (kt_runner_execute_tests,
+# both modes). rc 0.
+kt_runner_start_guard_begin() {
+    local l="${KT_START_LIMIT:-60}"
+    _KT_SG_DIR="" _KT_SG_PID=""
+    [[ "$l" =~ ^[0-9]{1,5}$ ]] || l=60
+    _KT_SG_LIMIT=$(( 10#$l ))
+    (( _KT_SG_LIMIT > 0 )) || return 0
+    [[ -n "${KT_ISO_ROOT:-}" && "${KT_ISO_ROOT##*/}" == "kt_iso.$$" && -d "$KT_ISO_ROOT/.kt_start" ]] || return 0
+    _KT_SG_DIR="$KT_ISO_ROOT/.kt_start"
+    _kt_runner_start_guard &
+    _KT_SG_PID=$!
+    disown "$_KT_SG_PID" 2>/dev/null    # its end is no news in the log
+    return 0
+}
+# kt_runner_start_guard_end — the run is over: the guard leaves. It never execs
+# while it waits, so the TERM is not lost; what is left all the same is found by
+# the end-of-run check of the group.
+kt_runner_start_guard_end() {
+    [[ -z "$_KT_SG_PID" ]] || kill -TERM "$_KT_SG_PID" 2>/dev/null
+    _KT_SG_DIR="" _KT_SG_PID=""
+    return 0
+}
+# _kt_sg_nap SECONDS — fork-free; reads _kt_runner_start_guard's __kt_fd.
+# Without an fd to wait on: a `sleep` that ends with the guard
+_kt_sg_nap() {
+    if [[ -n "$__kt_fd" ]]; then
+        read -r -t "$1" -u "$__kt_fd" _ 2>/dev/null
+        (( $? > 128 )) && return 0
+    fi
+    sleep "$1" &
+    __kt_sl=$!
+    wait "$__kt_sl"
+    __kt_sl=""
+}
+# _kt_runner_start_guard — the guard process. It counts its own looks, 12 in the
+# limit, not the clock: on a machine that is suspended or stalls they stretch.
+_kt_runner_start_guard() {
+    local __kt_f __kt_l __kt_i __kt_m __kt_nap __kt_fd="" __kt_sl=""
+    local -a __kt_seen=() __kt_cnt=()
+    set -C
+    printf -v __kt_nap '%d.%03d' $(( _KT_SG_LIMIT / 12 )) $(( _KT_SG_LIMIT % 12 * 1000 / 12 ))
+    trap 'kill "$__kt_sl" 2>/dev/null; exit 0' TERM
+    kt_proc_napfd; __kt_fd="$REPLY"
+    [[ -n "$__kt_fd" ]] && trap - TERM
+    while [[ -d "$_KT_SG_DIR" ]]; do
+        _kt_sg_nap "$__kt_nap"
+        for __kt_f in "$_KT_SG_DIR"/slot.*; do
+            __kt_i="${__kt_f##*.}"
+            [[ "$__kt_i" =~ ^[0-9]+$ ]] || continue
+            __kt_l=""
+            # a line that is being written has no end yet: the next look has it
+            { IFS= LC_ALL=C read -r __kt_l < "$__kt_f"; } 2>/dev/null || continue
+            if [[ "$__kt_l" != "${__kt_seen[$__kt_i]-}" ]]; then
+                __kt_seen[$__kt_i]="$__kt_l" __kt_cnt[$__kt_i]=0
+                continue
+            fi
+            __kt_m="${__kt_l#* }"; __kt_m="${__kt_m#* }"
+            [[ -e "$__kt_m" ]] && continue
+            __kt_cnt[$__kt_i]=$(( ${__kt_cnt[$__kt_i]} + 1 ))
+            (( ${__kt_cnt[$__kt_i]} >= 12 )) || continue
+            { printf '' > "$__kt_m"; } 2>/dev/null || continue
+            { printf '' > "$__kt_m.stopped"; } 2>/dev/null
+            _kt_sg_kill "$__kt_f" "$__kt_l"
+        done
+    done
+    exit 0
+}
+# _kt_sg_kill SLOTFILE LINE — end the process LINE names, as long as it is the
+# child of its worker and the slot is unchanged. KILL is repeated 0.1 s apart
+# (the Windows runtimes lose signals), at the 20th and 40th time the
+# Windows-side kill joins in (bounded by itself); after the 50th it is given up,
+# with a word in the log. One look that shows no process proves nothing (a read
+# of /proc or a `ps` can fail): three in a row do.
+_kt_sg_kill() {
+    local __kt_p="${2%% *}" __kt_w="${2#* }" __kt_c __kt_k __kt_no=0
+    __kt_w="${__kt_w%% *}"
+    for (( __kt_k = 1; __kt_k <= 50; __kt_k++ )); do
+        __kt_c=""
+        { IFS= LC_ALL=C read -r __kt_c < "$1"; } 2>/dev/null && [[ "$__kt_c" != "$2" ]] && return 0
+        kt_proc_ppid "$__kt_p"
+        if [[ -z "$REPLY" ]]; then
+            (( ++__kt_no >= 3 )) && return 0
+        elif [[ "$REPLY" != "$__kt_w" ]]; then
+            return 0
+        else
+            __kt_no=0
+            kill -KILL "$__kt_p" 2>/dev/null
+            (( __kt_k % 20 == 0 )) && kt_proc_winkill "$__kt_p"
+        fi
+        _kt_sg_nap 0.1
+    done
+    echo "[WARN] start guard: process $__kt_p hung before its first command and cannot be ended"
+    return 0
+}
+
 # Execute a single test and return output and counts
 # Usage: kt_runner_execute_single_test "/path/to/test.sh"
-# Sets: output_content, counts_line, count_total, count_passed, count_failed
+# Sets: output_content, counts_line, count_total, count_passed, count_failed,
+#       count_env, count_hung (starts of its shell that the start guard ended)
 kt_runner_execute_single_test() {
     local test_file="$1"
-    count_env=0
+    count_env=0 count_hung=0
 
     [[ ! -f "$test_file" ]] && {
         output_content=""
@@ -1243,11 +1360,27 @@ kt_runner_execute_single_test() {
     local __kt_max_attempts=3
     local __kt_nonce=""
     local __kt_child_rc=0
+    local __kt_mark="" __kt_me="$BASHPID"
     counts_line=""
     while (( __kt_attempt < __kt_max_attempts )); do
         __kt_nonce="${BASHPID}x${RANDOM}${RANDOM}x${EPOCHREALTIME//[!0-9]/}"
         __kt_child_rc=0
+        if [[ -n "$_KT_SG_DIR" ]]; then
+            _KT_SG_SEQ=$(( _KT_SG_SEQ + 1 ))
+            __kt_mark="$_KT_SG_DIR/run.$_KT_SG_SLOT.$_KT_SG_SEQ"
+        fi
+        # The `exec` keeps the pid the slot names.
+        # The script below is part of the command line, with the file's name
+        # behind it, and FreeBSD's ps cuts a row at 2048 characters: the gate's
+        # hang dump finds a running file by that name. So no indent and no
+        # comments in there (test 064 watches its length); what its first part
+        # does: the mark is created = the file has begun. It is there already =
+        # the start guard gave this shell up, and the file is started elsewhere.
+        # Neither = the guard could still take it, so the file does not run
+        # without a mark (unless the folder, and with it the guard, is gone).
+        # The counts line comes always: the runner needs it.
         output_content="$(
+            [[ -z "$__kt_mark" ]] || { printf '%s %s %s\n' "$BASHPID" "$__kt_me" "$__kt_mark" > "$_KT_SG_DIR/slot.$_KT_SG_SLOT"; } 2>/dev/null
             VERBOSITY="$VERBOSITY" \
             KK_OUTPUT_COUNTS=1 \
             _KT_ASSERT_QUIET_MODE="$_KT_ASSERT_QUIET_MODE" \
@@ -1260,24 +1393,41 @@ kt_runner_execute_single_test() {
             HOME="$__kt_iso" \
             __KK_CFG_ETC="$__kt_iso/etc/kbool" \
             BASH_ENV="" \
-            "$BASH" -c '
-                unset KBOOL_CONFIG KBOOL_HOME USERPROFILE ProgramData PROGRAMDATA KT_ISO_ROOT BASH_ENV
-                export VERBOSITY KK_OUTPUT_COUNTS _KT_ASSERT_QUIET_MODE _KTEST_QUIET_MODE KT_TESTS_DIR KTESTS_LIB_DIR KTEST_SOURCE_PATH
-                _KT_END_NONCE="$KT_END_NONCE"; unset KT_END_NONCE
-                source "$KTEST_SOURCE_PATH"
-                _KT_RT_RC=x
-                trap "_KT_RT_X=\$?; if (( \${#BASH_SOURCE[@]} == 0 )); then _KT_RT_RC=\$_KT_RT_X; fi" RETURN
-                source "$KT_CLEAN_FILE"
-                _KT_SRC_RC=$?
-                trap - RETURN
-                echo "__KT_END_${_KT_END_NONCE}__:$_KT_SRC_RC:$TESTS_TOTAL:$TESTS_PASSED:$TESTS_FAILED:$_KT_RT_RC"
-                # Always output counts (needed by runner for result tracking)
-                echo "__COUNTS__:$TESTS_TOTAL:$TESTS_PASSED:$TESTS_FAILED"
-            ' "$clean_file" 2>&1
+            KT_START_MARK="$__kt_mark" \
+            exec "$BASH" -c '
+if [[ -n "$KT_START_MARK" ]]; then
+set -C; _KT_M=0
+until { printf "" >"$KT_START_MARK"; } 2>/dev/null; do
+[[ -e "$KT_START_MARK" ]] && exit 0
+[[ -d "${KT_START_MARK%/*}" ]] || break
+(( ++_KT_M > 30 )) && { echo "[FAIL] not run: cannot create its start mark $KT_START_MARK"; exit 3; }
+sleep 0.1
+done
+set +C
+fi
+unset _KT_M KT_START_MARK KBOOL_CONFIG KBOOL_HOME USERPROFILE ProgramData PROGRAMDATA KT_ISO_ROOT BASH_ENV
+export VERBOSITY KK_OUTPUT_COUNTS _KT_ASSERT_QUIET_MODE _KTEST_QUIET_MODE KT_TESTS_DIR KTESTS_LIB_DIR KTEST_SOURCE_PATH
+_KT_END_NONCE="$KT_END_NONCE"; unset KT_END_NONCE
+source "$KTEST_SOURCE_PATH"
+_KT_RT_RC=x
+trap "_KT_RT_X=\$?; if (( \${#BASH_SOURCE[@]} == 0 )); then _KT_RT_RC=\$_KT_RT_X; fi" RETURN
+source "$KT_CLEAN_FILE"
+_KT_SRC_RC=$?
+trap - RETURN
+echo "__KT_END_${_KT_END_NONCE}__:$_KT_SRC_RC:$TESTS_TOTAL:$TESTS_PASSED:$TESTS_FAILED:$_KT_RT_RC"
+echo "__COUNTS__:$TESTS_TOTAL:$TESTS_PASSED:$TESTS_FAILED"
+' "$clean_file" 2>&1
         )" || __kt_child_rc=$?
         kt_runner_scan_capture "$output_content" "$__kt_nonce"
         counts_line="$_kt_scan_counts"
         [[ -n "$_kt_scan_end" || -n "$counts_line" ]] && break
+        # the start guard ended it: nothing of the file ran. Once more, and not
+        # one of the attempts below
+        if [[ -n "$__kt_mark" && -e "$__kt_mark.stopped" ]]; then
+            count_hung=$(( count_hung + 1 ))
+            (( count_hung < 2 )) && continue
+            break
+        fi
         [[ -z "$output_content" || "$output_content" =~ $KT_ENV_FORK_FAILURE_RE ]] || break
         __kt_attempt=$(( __kt_attempt + 1 ))
         # Brief backoff to let transient resource pressure (e.g. fork limits) ease.
@@ -1293,7 +1443,13 @@ kt_runner_execute_single_test() {
 
     # Fold an abort verdict (missing END, source rc, unclosed test, bash fatal
     # diagnostic) into counts_line and output_content.
-    kt_runner_judge_capture "$base" "$__kt_child_rc"
+    if (( count_hung >= 2 )); then
+        counts_line="$KT_ERROR_COUNTS"
+        output_content="[FAIL] $base: not run: its shell hung before its first command, twice, and was stopped after $_KT_SG_LIMIT s each time (the machine, not the test)"
+    else
+        kt_runner_judge_capture "$base" "$__kt_child_rc"
+        (( count_hung )) && output_content+="${output_content:+$'\n'}[WARN] $base: its shell hung before its first command; stopped after $_KT_SG_LIMIT s and started again"
+    fi
 
     # A fixture dir of this file still present after its shell exited means
     # kt_test_init's EXIT trap did not run — the test replaced it with its own
@@ -1404,6 +1560,7 @@ kt_runner_execute_sequential() {
             FAILED_TEST_FILES+=("$(basename "$clean_file")")
             (( count_env )) && ENV_TEST_FILES+=("$(basename "$clean_file")")
         fi
+        if (( count_hung )); then HUNG_TEST_FILES+=("$count_hung $(basename "$(kt_runner_clean_filename "$test_file")")"); fi
         
         # Filter and display output
         kt_runner_filter_output "$output_content" "$counts_line" "$count_failed"
@@ -1414,56 +1571,54 @@ kt_runner_execute_sequential() {
 # Threaded Test Execution
 # ============================================================================
 
-# _kt_runner_threaded_group — the threaded runner's worker group (after its
-# watchdog, kt_runner_group_spawn): the worker function, the exports the workers
-# need and the spawn, in the group's own process (round 3, T3/DT3); it reads
-# kt_runner_execute_threaded's locals (test_files, results_dir, num_workers…).
-_kt_runner_threaded_group() {
-    # Execute a single test and save its results
-    run_test() {
-        local test_file="$1"
-        local result_file="$2"
-
-        # Use common execution function
-        kt_runner_execute_single_test "$test_file"
-
-        # Save results to file (a fork-failure death: a marker beside it)
+# _kt_runner_worker N — worker N of the threaded mode, a fork of the group's
+# shell: take the next file nobody has taken (its claim in results_dir, created
+# by one worker only: noclobber is O_EXCL), run it, write its result, until no
+# file is left. It reads kt_runner_execute_threaded's locals (test_files,
+# num_files, results_dir).
+_kt_runner_worker() {
+    # a background job without job control ignores INT and QUIT, and so would
+    # every test file: back to the default (bash allows it for such a job)
+    trap - INT QUIT
+    _KT_SG_SLOT="$1"
+    local __kt_i __kt_n __kt_res
+    for (( __kt_i = 0; __kt_i < num_files; __kt_i++ )); do
+        for (( __kt_n = 0; __kt_n < 3; __kt_n++ )); do
+            [[ -e "$results_dir/$__kt_i.claim" ]] && continue 2
+            set -C
+            # (not `:`, a special builtin: in posix mode a lost race would end the worker)
+            if { printf '' > "$results_dir/$__kt_i.claim"; } 2>/dev/null; then set +C; break; fi
+            set +C
+        done
+        (( __kt_n < 3 )) || continue
+        __kt_res="${test_files[$__kt_i]##*/}"
+        __kt_res="$results_dir/${__kt_res%$'\r'}.result"
+        kt_runner_execute_single_test "${test_files[$__kt_i]}"
+        # the result; a fork-failure death and a hung start: a marker beside it
         {
             echo "$counts_line"
             echo "$output_content"
-        } > "$result_file"
-        (( count_env )) && : > "$result_file.env"
-    }
+        } > "$__kt_res"
+        (( count_env )) && : > "$__kt_res.env"
+        (( count_hung )) && printf '%s\n' "$count_hung" > "$__kt_res.hung"
+    done
+    return 0
+}
 
-    export -f run_test kt_test_debug kt_runner_execute_single_test kt_test_reset_counts kt_runner_clean_filename kt_runner_parse_counts kt_runner_set_error_counts kt_runner_find_last_counts_line kt_runner_scan_capture kt_runner_judge_capture kt_fixture_stale_dir kt_fixture_owner_mark
-    # KT_ERROR_COUNTS: a missing file's counts line in a worker (T4)
-    export results_dir VERBOSITY _KT_ASSERT_QUIET_MODE _KTEST_QUIET_MODE KTESTS_LIB_DIR KT_ENV_FORK_FAILURE_RE KT_BASH_FATAL_DIAG_RE KT_ERROR_COUNTS
-
-    # Run tests in parallel using xargs or manual background processes
-    if command -v xargs &>/dev/null; then
-        # Use xargs for better parallelization if available
-        # BASH_ENV="": a developer's BASH_ENV runs in no worker (U41 R6 of
-        # the kbool `uses` U4 final review; each file's shell drops it too)
-        printf '%s\n' "${test_files[@]}" | BASH_ENV="" xargs -P "$num_workers" -I {} "$BASH" -c '
-            run_test "$1" "$2/$(basename "$1").result"
-        ' _ {} "$results_dir"
-    else
-        # Manual parallel execution using background processes. The
-        # watchdog is a running job too (+1), and a bare `wait` would wait
-        # for it: wait for the workers by pid.
-        local __kt_cap=$num_workers __kt_wp=()
-        [[ -n "${_KT_GROUP_WATCHED:-}" ]] && __kt_cap=$(( num_workers + 1 ))
-        for ((i=0; i<num_files; i++)); do
-            # Limit number of concurrent jobs
-            while [[ $(jobs -r | wc -l) -ge $__kt_cap ]]; do
-                sleep 0.01
-            done
-
-            run_test "${test_files[$i]}" "$results_dir/${i}.result" &
-            __kt_wp+=($!)
-        done
-        wait "${__kt_wp[@]}"
-    fi
+# _kt_runner_threaded_group — the threaded runner's worker group (after its
+# watchdog, kt_runner_group_spawn): fork the workers, wait for them. No xargs
+# and no exec per worker: a fresh bash can hang before its first command on
+# Git-bash, and xargs gives up the other files when a child of it is killed
+# (docs/dev/START_GUARD.md).
+_kt_runner_threaded_group() {
+    local __kt_w
+    local -a __kt_wp=()
+    for (( __kt_w = 0; __kt_w < num_workers; __kt_w++ )); do
+        _kt_runner_worker "$__kt_w" &
+        __kt_wp+=( "$!" )
+    done
+    # by pid: the group's watchdog is a job of this shell too
+    wait "${__kt_wp[@]}"
 }
 
 # Run tests with worker threads
@@ -1519,15 +1674,14 @@ kt_runner_execute_threaded() {
     local num_workers=$WORKERS
     [[ $num_workers -gt $num_files ]] && num_workers=$num_files
 
-    # The worker function, the exports the workers need and the spawn all live
-    # in ONE process, the group's (_kt_runner_threaded_group; round 3, T3/DT3):
-    # the caller keeps its values, export attributes and functions — on 5.2.37
-    # an `export` of a name given as a prefix assignment (`VERBOSITY=error
-    # kt_runner_execute_threaded …`) used to outlive the call. The collector
-    # below reads only the result files. set -m only around the spawn: the
-    # group's shell leads its own process group (kt_runner_group_stop kills it
-    # with xargs, the workers and their test files); stdin is /dev/null as for
-    # any background job (kt_runner_group_spawn: a subshell or a coproc).
+    # The workers are forks of ONE process, the group's
+    # (_kt_runner_threaded_group): they have this shell's functions and values,
+    # nothing is exported, and nothing of them reaches the caller (round 3,
+    # T3/DT3). The collector below reads only the result files. set -m only
+    # around the spawn: the group's shell leads its own process group
+    # (kt_runner_group_stop kills it with the workers and their test files);
+    # stdin is /dev/null as for any background job (kt_runner_group_spawn: a
+    # subshell or a coproc).
     [[ $- == *m* ]] && __kt_jc=1
     set -m
     kt_runner_group_spawn "$results_dir/.kt_watch" "" _kt_runner_threaded_group
@@ -1568,18 +1722,16 @@ kt_runner_execute_threaded() {
             total_f=$((total_f + 1))
         fi
 
-        # Track failed test files. Result files are named two ways: the xargs
-        # path names them "<basename>.result", the manual-background path uses
-        # "<index>.result". Handle both so the failed-file list is populated in
-        # threaded mode (it silently was not before).
+        # Track failed test files, and those whose shell hung
+        local failed_name="${result_file##*/}" __kt_hn=""
+        failed_name="${failed_name%.result}"
         if ((f > 0)); then
-            local failed_name="${result_file##*/}"
-            failed_name="${failed_name%.result}"
-            if [[ "$failed_name" =~ ^[0-9]+$ ]] && [[ $failed_name -lt ${#test_files[@]} ]]; then
-                failed_name="$(basename "${test_files[$failed_name]}")"
-            fi
             FAILED_TEST_FILES+=("$failed_name")
             [[ -e "$result_file.env" ]] && ENV_TEST_FILES+=("$failed_name")
+        fi
+        if [[ -e "$result_file.hung" ]]; then
+            { LC_ALL=C read -r __kt_hn < "$result_file.hung"; } 2>/dev/null
+            HUNG_TEST_FILES+=("${__kt_hn:-1} $failed_name")
         fi
 
         # Show output with filtering
@@ -1590,12 +1742,11 @@ kt_runner_execute_threaded() {
 
     # A file without a result file (review R6: its worker died, or the results
     # dir was removed under the run) is 1:0:1 and FAILED by name, as a missing
-    # test file is — never a silently lower total. xargs names the files
-    # <basename>.result, the manual path <index>.result.
+    # test file is — never a silently lower total.
     local __kt_i __kt_b
     for (( __kt_i = 0; __kt_i < num_files; __kt_i++ )); do
         __kt_b="${test_files[$__kt_i]##*/}"
-        [[ -f "$results_dir/$__kt_b.result" || -f "$results_dir/$__kt_i.result" ]] && continue
+        [[ -f "$results_dir/${__kt_b%$'\r'}.result" ]] && continue
         total_t=$((total_t + 1)); total_f=$((total_f + 1))
         FAILED_TEST_FILES+=("$__kt_b")
         kt_runner_filter_output "[FAIL] $__kt_b: no result file (its worker died or the results dir was removed during the run)" "" 1
@@ -1628,7 +1779,7 @@ kt_runner_execute_tests() {
 
     # Reset counters before execution
     kt_test_reset_counts
-    FAILED_TEST_FILES=() ENV_TEST_FILES=()
+    FAILED_TEST_FILES=() ENV_TEST_FILES=() HUNG_TEST_FILES=()
 
     # Find test files. A non-empty filter must apply to what actually RUNS —
     # previously the filter only shaped the displayed list while execution
@@ -1661,6 +1812,7 @@ kt_runner_execute_tests() {
     fi
     
     # Execute tests
+    kt_runner_start_guard_begin
     case "$MODE" in
         single)
             kt_runner_execute_sequential "${test_files[@]}"
@@ -1669,10 +1821,12 @@ kt_runner_execute_tests() {
             kt_runner_execute_threaded "${test_files[@]}"
             ;;
         *)
+            kt_runner_start_guard_end
             kt_test_error "Unknown execution mode: $MODE"
             return 1
             ;;
     esac
+    kt_runner_start_guard_end
 }
 
 # ============================================================================

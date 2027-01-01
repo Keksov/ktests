@@ -22,7 +22,7 @@ directory of the exe holds msys-2.0.dll or cygwin1.dll), never this process
 or its ancestors, never a command line that names this script, never an
 agent tool shell (a command line with shell-snapshots). Of those, the ones
 whose command line carries a marker of strays.sh: ktests.sh, ktest_runner,
-`run_test "`, forkstorm-worker:, kt_iso, __KT_END_, or the repo root (this
+forkstorm-worker:, kt_iso, __KT_END_, or the repo root (this
 file's ..\..) as a whole path component in any spelling (C:\..., C:/...,
 /c/..., /cygdrive/c/...; no case).
 
@@ -43,7 +43,7 @@ if ($root -match '^([A-Za-z]):\\(.*)$') {
   $d = $Matches[1].ToLower(); $rest = $Matches[2] -replace '\\', '/'
   $paths += @("/$d/$rest", "/cygdrive/$d/$rest")
 }
-$marks = @('ktests.sh', 'ktest_runner', 'run_test "', 'forkstorm-worker:', 'kt_iso', '__KT_END_')
+$marks = @('ktests.sh', 'ktest_runner', 'forkstorm-worker:', 'kt_iso', '__KT_END_')
 
 function Test-Marker([string]$cl) {
   foreach ($k in $marks) {

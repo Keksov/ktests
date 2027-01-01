@@ -9,6 +9,16 @@ who want the diff.
 
 ## Unreleased
 
+* **A hung start of one test file no longer costs the suite.** On Git-bash a
+  fresh bash now and then hangs before its first command, and the suite stood
+  until the gate's `--timeout`. The runner now ends such a shell after 60 s and
+  starts the file once more, with a `[WARN]` line and `hung start: NAME (started
+  again)` in the gate's line of the cell; a second hang is a FAILED file. A file
+  that has begun is never touched. `KT_START_LIMIT` sets the limit (test 064,
+  [docs/dev/START_GUARD.md](docs/dev/START_GUARD.md)).
+* The threaded mode needs no `xargs`: its workers are forked once and take the
+  files in order, one bash start per file instead of two. A test file no longer
+  sees the runner's helpers as `BASH_FUNC_*` variables in this mode.
 * `tools/gate.sh --changed` knows suites below a unit's folder
   (`kcl/DIR/SUB/tests`, first `kcl/fv.fm/fileops`): they are selected together
   with `kcl/DIR`, and a change of their own files selects them alone.

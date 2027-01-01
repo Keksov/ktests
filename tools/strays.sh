@@ -48,9 +48,8 @@
 #
 # THE MARKER RULE. A process belongs to the test machinery when its command
 # line (/proc/PID/cmdline, joined with spaces) contains one of: `ktests.sh`,
-# `ktest_runner`, `run_test "` (the threaded runner's xargs workers),
-# `forkstorm-worker:`, `kt_iso`, `__KT_END_` (the per-file test shell's
-# wrapper), the repo root path followed by `/`, `\`, a space or the end
+# `ktest_runner`, `forkstorm-worker:`, `kt_iso`, `__KT_END_` (the per-file test
+# shell's wrapper), the repo root path followed by `/`, `\`, a space or the end
 # (/c/…, C:/…, C:\…, /cygdrive/c/… — no case), or an argument `tests.sh` /
 # `…/tests.sh` while its working directory is under the repo root. Only such
 # a process is listed on its own — except under --session + --since (the
@@ -320,7 +319,7 @@ _kt_strays_stat() {
 _kt_strays_marker() {
     local c="${_KTS_CMD[$1]:-}" m nc=0 old oldold rc=1 d
     case "$c" in
-        *ktests.sh*|*ktest_runner*|*'run_test "'*|*forkstorm-worker:*|*kt_iso*|*__KT_END_*) return 0 ;;
+        *ktests.sh*|*ktest_runner*|*forkstorm-worker:*|*kt_iso*|*__KT_END_*) return 0 ;;
     esac
     shopt -q nocasematch && nc=1
     shopt -s nocasematch

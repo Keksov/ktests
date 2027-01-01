@@ -21,8 +21,11 @@
 #                   gave up on it: no END marker, no counts, a capture that
 #                   matches KT_ENV_FORK_FAILURE_RE — never a file that ran
 #                   to its end, whatever its [FAIL] messages say; gate G2
-#                   review R4: the runner decides what is ENV). A run that
-#                   did not reach its normal end writes
+#                   review R4: the runner decides what is ENV), then one
+#                   `hung N NAME` line per file whose shell hung before its
+#                   first command and was ended by the start guard (N = 1:
+#                   started again, then it ran; 2: twice, it is among the
+#                   failed files and never ran). A run that did not reach its normal end writes
 #                   `0 0 0 RC` and one `error REASON` line instead:
 #                   `usage` (no SCRIPT_DIR, or the option parser exited:
 #                   bad option, -h), `no-test-files` (nothing matched),
@@ -56,6 +59,7 @@ if [[ -n "$__kt_sum_file" ]]; then
             printf '%s %s %s\n' "$t" "$p" "$f"
             (( f > 0 && ${#FAILED_TEST_FILES[@]} > 0 )) && printf 'file %s\n' "${FAILED_TEST_FILES[@]}"
             (( ${#ENV_TEST_FILES[@]} > 0 )) && printf 'env %s\n' "${ENV_TEST_FILES[@]}"
+            (( ${#HUNG_TEST_FILES[@]} > 0 )) && printf 'hung %s\n' "${HUNG_TEST_FILES[@]}"
         } > "${KT_ISO_ROOT:-${__kt_sum_file%/*}}/.kt_summary.$$" 2>/dev/null
         return 0
     }

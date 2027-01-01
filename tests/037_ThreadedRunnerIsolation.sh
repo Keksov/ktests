@@ -6,11 +6,9 @@
 # global `run_test` there. On 5.2.37 a prefix assignment
 # (`VERBOSITY=error kt_runner_execute_threaded …`) then outlived the call; on
 # both bashes previously non-exported globals came back `declare -x` and the
-# functions stayed exported. Now run_test, the exports and the worker spawn
-# live in ONE ( … ) subshell: no caller-visible change — values, export
-# attributes, functions.
-# T4: KT_ERROR_COUNTS is exported to the workers (a missing file's counts line
-# was empty in an xargs worker). T4b: the sequential runner folds a missing file
+# functions stayed exported. Now the workers are forks of the group's shell: no
+# caller-visible change — values, export attributes, functions.
+# T4: and nothing of the runner in a test file's environment. T4b: the sequential runner folds a missing file
 # as 1:0:1 into FAILED_TEST_FILES, as the threaded one does (it skipped it).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -129,26 +127,22 @@ else
     kt_test_fail "defined in caller: [$defined] seen exported by a child: [$exported] (run $R_COUNTS)"
 fi
 
-# ---- T4: the workers get what they need --------------------------------------
-# A shim `xargs` (command -v finds functions too) records what a worker
-# environment holds, then runs the real xargs.
-KT037_REC="$TMP/worker_env.txt"
-xargs() {
-    bash -c 'printf "KT_ERROR_COUNTS=%s\n" "${KT_ERROR_COUNTS-<unset>}"
-             declare -F run_test kt_runner_execute_single_test kt_runner_judge_capture >/dev/null && echo "functions=ok"
-             printf "VERBOSITY=%s\n" "${VERBOSITY-<unset>}"' > "$KT037_REC" 2>&1
-    command xargs "$@"
-}
-kt_test_start "T4: an xargs worker sees KT_ERROR_COUNTS, the worker functions and VERBOSITY"
-rm -f "$KT037_REC"
-kt037_run threaded "$A" "$B"
-rec="$(cat "$KT037_REC" 2>/dev/null)"
-if [[ "$rec" == *"KT_ERROR_COUNTS=__COUNTS__:1:0:1"* && "$rec" == *"functions=ok"* && "$rec" == *"VERBOSITY=$VERBOSITY"* && "$R_COUNTS" == "2:2:0" ]]; then
-    kt_test_pass "worker env ok"
+# ---- T4: a test file's environment ------------------------------------------
+# The workers are forks: what they need is not exported, so a test file sees the
+# same environment in both modes, without the runner's helpers.
+printf '%s\n' 'kt_test_start "env"' \
+    'x="$(env | grep -cE "^(BASH_FUNC_(run_test|kt_|_kt_)|results_dir=|KT_ERROR_COUNTS=|KT_START_MARK=)")"' \
+    'if [[ "$x" == 0 ]]; then kt_test_pass "env"; else kt_test_fail "env: $x name(s) of the runner"; fi' > "$FX/003_Env.sh"
+kt_test_start "T4: a test file of the threaded mode gets no helper of the runner in its environment"
+# this file's own runner may be an older one: nothing inherited counts
+for fn in $(compgen -A function); do export -nf "$fn" 2>/dev/null; done
+saved_ec="$(kt037_attrs KT_ERROR_COUNTS)"
+kt037_run threaded "$A" "$FX/003_Env.sh"
+if [[ "$R_COUNTS" == "2:2:0" ]]; then
+    kt_test_pass "run $R_COUNTS"
 else
-    kt_test_fail "worker env: [$rec] run $R_COUNTS"
+    kt_test_fail "run $R_COUNTS (KT_ERROR_COUNTS here: $saved_ec): $(tail -n 3 "$R_OUT")"
 fi
-unset -f xargs
 
 # ---- T4/T4b: a missing file, same verdict on both paths ----------------------
 for mode in sequential threaded; do
@@ -160,24 +154,3 @@ for mode in sequential threaded; do
         kt_test_fail "$mode: counts=$R_COUNTS (want 2:1:1) failed=[$R_FILES] (want [009_Missing.sh])"
     fi
 done
-
-# ---- the manual-background path (no xargs) behaves the same ------------------
-# `command -v xargs` is the runner's switch; a shim makes it report no xargs.
-command() {
-    if [[ "$1" == "-v" && "$2" == "xargs" ]]; then return 1; fi
-    builtin command "$@"
-}
-kt_test_start "manual-background path: same counts, missing file FAILED, no run_test or export left in the caller"
-for fn in "${KT037_FUNCS[@]}"; do export -nf "$fn" 2>/dev/null; done
-unset -f run_test
-declare +x VERBOSITY
-kt037_run threaded "$A" "$B" "$MISSING"
-unset -f command
-defined=""; declare -F run_test >/dev/null && defined="run_test"
-vattrs="$(kt037_attrs VERBOSITY)"
-export VERBOSITY
-if [[ "$R_COUNTS" == "3:2:1" && "$R_FILES" == "009_Missing.sh" && -z "$defined" && "$vattrs" != *x* ]]; then
-    kt_test_pass "manual: $R_COUNTS [$R_FILES]"
-else
-    kt_test_fail "manual: counts=$R_COUNTS (want 3:2:1) failed=[$R_FILES] run_test=[$defined] VERBOSITY attrs=[$vattrs]"
-fi
